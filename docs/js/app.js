@@ -1,0 +1,719 @@
+// Deutsch A1–C2 — aplicación (sin bibliotecas). Rutas con «#/…».
+(function () {
+  'use strict';
+  const app = document.getElementById('app');
+  const A = window.Avance;
+
+  // ───────────────────────── utilidades
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const pad = n => String(n).padStart(2, '0');
+  const r2 = x => Math.round(x * 100) / 100;
+  const fmt = x => (Math.round(x * 10) / 10).toLocaleString('es-MX', { maximumFractionDigits: 1 });
+  const hoyDia = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 60000) / 86400000);
+  const cache = {};
+  async function json(url) {
+    if (!cache[url]) cache[url] = fetch(url).then(r => { if (!r.ok) throw new Error(url + ' → ' + r.status); return r.json(); })
+      .catch(e => { delete cache[url]; throw e; });
+    return cache[url];
+  }
+  let avisoT;
+  function aviso(msg, ms = 2800) {
+    const el = document.getElementById('aviso');
+    el.textContent = msg; el.hidden = false;
+    clearTimeout(avisoT); avisoT = setTimeout(() => { el.hidden = true; }, ms);
+  }
+  function hace(ms) {
+    const s = Math.round((Date.now() - ms) / 1000);
+    if (s < 60) return 'hace unos segundos';
+    if (s < 3600) return `hace ${Math.round(s / 60)} min`;
+    if (s < 86400) return `hace ${Math.round(s / 3600)} h`;
+    return new Date(ms).toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+  }
+  const fecha = ms => new Date(ms).toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  // Mezcla repetible (la misma en cada visita de un mismo intento)
+  function azar(seed) {
+    let a = seed >>> 0;
+    return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  }
+  const hashTxt = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
+  function orden(n, seed, id) {
+    const rnd = azar(seed ^ hashTxt(id)), a = [...Array(n).keys()];
+    for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  }
+  const ICONO_VOZ = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>';
+
+  // ───────────────────────── voz del navegador (palabras sueltas)
+  const hayVoz = 'speechSynthesis' in window;
+  let vozDe = null;
+  function elegirVoz() {
+    if (!hayVoz) return;
+    const vs = speechSynthesis.getVoices().filter(v => /^de(-|_|$)/i.test(v.lang));
+    vozDe = vs.find(v => /de-DE/i.test(v.lang) && /google|natural|neural|online/i.test(v.name)) || vs.find(v => /de-DE/i.test(v.lang)) || vs[0] || null;
+  }
+  if (hayVoz) { elegirVoz(); speechSynthesis.addEventListener('voiceschanged', elegirVoz); }
+  function hablar(txt) {
+    if (!hayVoz) return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(txt);
+    u.lang = 'de-DE'; if (vozDe) u.voice = vozDe; u.rate = .9;
+    speechSynthesis.speak(u);
+  }
+  const botonVoz = txt => hayVoz ? `<button class="decir" type="button" data-decir="${esc(txt)}" title="Escuchar" aria-label="Escuchar">${ICONO_VOZ}</button>` : '';
+
+  // ───────────────────────── datos y avance
+  let curso = null;
+  const nivel = id => curso.levels.find(l => l.id === id);
+  const todas = () => curso.levels.flatMap(l => l.lessons.map(x => ({ ...x, level: l.id })));
+  const rec = key => A.estado.lessons[key];
+  const borrador = key => { const d = A.estado.drafts[key]; return d && !d.cleared ? d : null; };
+  const aprobada = x => (rec(x.key)?.best || 0) >= x.pass;
+  function siguiente(level, n) {
+    const ls = todas(); const i = ls.findIndex(x => x.level === level && x.n === n);
+    return i >= 0 && i < ls.length - 1 ? ls[i + 1] : null;
+  }
+  const urlLec = x => `#/leccion/${x.level}/${x.n}`;
+  const nombreLec = x => x.test ? `${x.level} · Abschlusstest` : `${x.level} · Lektion ${x.n}`;
+
+  // ───────────────────────── componentes
+  function audioHtml(src) {
+    return `<div class="audio"><audio controls preload="none" src="${esc(src)}"></audio>
+      <div class="vel">Velocidad: ${[.75, 1, 1.25].map(v => `<button type="button" data-vel="${v}" class="${v === 1 ? 'activo' : ''}">${v}×</button>`).join('')}</div></div>`;
+  }
+  function barra(p, bien) { return `<div class="barra-av${bien ? ' bien' : ''}"><i style="width:${Math.max(0, Math.min(100, p))}%"></i></div>`; }
+
+  // ───────────────────────── vistas
+  function vistaInicio() {
+    const ls = todas();
+    const hechas = ls.filter(aprobada).length;
+    const conNota = ls.filter(x => rec(x.key));
+    const prom = conNota.length ? conNota.reduce((t, x) => t + rec(x.key).best, 0) / conNota.length : 0;
+    const intentos = conNota.reduce((t, x) => t + (rec(x.key).n || 0), 0);
+    // Continuar: la última que abrió si no la ha aprobado; si no, la primera sin aprobar
+    let cont = null;
+    const ult = A.estado.meta.last;
+    if (ult) { const x = ls.find(y => y.key === ult.key); if (x && (!aprobada(x) || borrador(x.key))) cont = x; }
+    if (!cont) cont = ls.find(x => !aprobada(x)) || null;
+    const cartas = cuentaTarjetas();
+    app.innerHTML = `
+      <div class="saludo"><h1>Hallo! Willkommen zurück.</h1>
+        <p class="suave">Tu curso de alemán de A1 a C2: vocabulario, diálogos, gramática, lectura y comprensión auditiva.</p></div>
+      ${cont ? `<div class="tarjeta continuar">
+        <div><div class="etiqueta">${borrador(cont.key) ? 'Continuar donde te quedaste' : rec(cont.key) ? 'Repasar y volver a intentar' : 'Siguiente lección'}</div>
+          <h2>${esc(nombreLec(cont))}: ${esc(cont.title)}</h2>
+          <div class="suave peq">${esc(cont.goals.slice(0, 2).join(' · '))}</div></div>
+        <a class="btn prim" href="${urlLec(cont)}">${borrador(cont.key) ? 'Continuar' : 'Empezar'}</a></div>`
+        : `<div class="tarjeta continuar"><div><div class="etiqueta">Curso terminado</div><h2>Herzlichen Glückwunsch! Aprobaste todo el curso.</h2></div></div>`}
+      <div class="tarjeta resumen-num">
+        <div><b>${hechas}<span class="suave peq"> / ${ls.length}</span></b><span class="suave peq">lecciones aprobadas</span></div>
+        <div><b>${conNota.length ? fmt(prom) + ' %' : '—'}</b><span class="suave peq">promedio de tu mejor intento</span></div>
+        <div><b>${intentos}</b><span class="suave peq">intentos en total</span></div>
+        <div><b>${cartas.hoy}</b><span class="suave peq"><a href="#/tarjetas">tarjetas para hoy</a></span></div>
+      </div>
+      <h2>Niveles</h2>
+      <div class="niveles">${curso.levels.map(l => {
+        const ok = l.lessons.filter(x => aprobada({ ...x, level: l.id })).length;
+        const vistas = l.lessons.filter(x => rec(x.key));
+        const p = vistas.length ? vistas.reduce((t, x) => t + rec(x.key).best, 0) / vistas.length : 0;
+        return `<a class="tarjeta nivel" href="#/nivel/${l.id}">
+          <div class="cab"><span class="cod">${l.id}</span><span class="nom">${esc(l.name)}</span></div>
+          ${barra(ok / l.lessons.length * 100, ok === l.lessons.length)}
+          <div class="suave peq">${ok} de ${l.lessons.length} aprobadas${vistas.length ? ` · promedio ${fmt(p)} %` : ''}</div></a>`;
+      }).join('')}</div>
+      ${A.conectado ? '' : `<div class="tarjeta"><p><b>Tu avance solo está en este dispositivo.</b> Para seguir en el celular o en otra computadora, conecta tu cuenta de GitHub en <a href="#/ajustes">Ajustes</a> (gratis, tarda un minuto).</p></div>`}
+      <p class="suave peq">Aprobar: 80 % en cada lección y 60 % en el examen final de cada nivel. Puedes repetir todo las veces que quieras.</p>`;
+  }
+
+  function vistaNivel(id) {
+    const l = nivel(id);
+    if (!l) return vista404();
+    app.innerHTML = `
+      <div class="miga"><a href="#/">Inicio</a> › ${l.id}</div>
+      <div class="entre"><h1>${l.id} · ${esc(l.name)}</h1><a class="btn chico" href="#/gramatica/${l.id}">Gramática de ${l.id}</a></div>
+      <div class="tarjeta"><ul class="lecciones">${l.lessons.map(x0 => {
+        const x = { ...x0, level: l.id }, r = rec(x.key), b = borrador(x.key);
+        const cls = !r ? '' : r.best >= x.pass ? 'ok' : 'medio';
+        return `<li><a href="${urlLec(x)}">
+          <span class="num ${cls}">${x.test ? 'T' : x.n}</span>
+          <span><span class="ti">${esc(x.test ? 'Abschlusstest' : x.title)}</span>
+            <span class="sub">${x.test ? `Examen final del nivel · aprueba con ${x.pass} %` : esc(x.gram.slice(0, 2).join(' · '))}${b ? ' · <span class="chip">en curso</span>' : ''}</span></span>
+          <span class="nota">${r ? `${fmt(r.best)} %<small>${r.n} ${r.n === 1 ? 'intento' : 'intentos'}</small>` : '<small>sin empezar</small>'}</span>
+        </a></li>`;
+      }).join('')}</ul></div>`;
+  }
+
+  function vista404() { app.innerHTML = `<div class="tarjeta"><h2>No encontré esa página</h2><p><a href="#/">Volver al inicio</a></p></div>`; }
+
+  // ───────────────────────── lección (formulario)
+  const CORTO = { intro: 'Inicio', vocab: 'Wortschatz', dialog: 'Dialog', gram: 'Grammatik', ueb: 'Übungen', lesen: 'Lesen', hoer: 'Hören', schreiben: 'Schreiben' };
+  let lec = null; // {info, L, d (respuestas), modo, sec}
+
+  function calificar(q, a) {
+    if (q.type === 'text') return null;
+    if (a == null) return 0;
+    if (q.type === 'radio') return a === q.correct ? 1 : 0;
+    if (q.type === 'tf') return a === q.correct ? 1 : 0;
+    if (q.type === 'check') {
+      const ok = new Set(q.correct), sel = Array.isArray(a) ? a : [];
+      const buenas = sel.filter(i => ok.has(i)).length, malas = sel.length - buenas;
+      return Math.max(0, (buenas - malas) / ok.size);
+    }
+    if (q.type === 'match') return q.pairs.filter((_, i) => a[i] === i).length / q.pairs.length;
+    return 0;
+  }
+  const contestada = (q, a) => q.type === 'text' ? true : q.type === 'check' ? Array.isArray(a) && a.length > 0
+    : q.type === 'match' ? !!a && q.pairs.every((_, i) => a[i] != null) : a != null;
+  const preguntas = L => L.sections.flatMap(s => s.questions);
+  function puntaje(L, resp) {
+    let tot = 0; const porSec = [];
+    for (const s of L.sections) {
+      const qs = s.questions.filter(q => q.points > 0);
+      if (!qs.length) continue;
+      const g = qs.reduce((t, q) => t + q.points * calificar(q, resp[q.id]), 0);
+      porSec.push({ titulo: s.title, gan: g, max: qs.reduce((t, q) => t + q.points, 0) });
+      tot += g;
+    }
+    return { total: r2(tot), porSec };
+  }
+
+  async function vistaLeccion(level, n) {
+    const l = nivel(level); const info0 = l && l.lessons.find(x => x.n === Number(n));
+    if (!info0) return vista404();
+    const info = { ...info0, level };
+    app.innerHTML = '<p class="cargando">Cargando la lección…</p>';
+    let L;
+    try { L = await json(`data/${level.toLowerCase()}/L${pad(info.n)}.json`); }
+    catch (e) { app.innerHTML = `<div class="tarjeta"><h2>No se pudo abrir la lección</h2><p>Revisa tu conexión. Las lecciones que ya abriste funcionan sin internet.</p></div>`; return; }
+    if (location.hash !== `#/leccion/${level}/${n}`) return; // cambió de página mientras cargaba
+    A.estado.meta.last = { key: info.key, t: Date.now() }; A.guardar();
+    const b = borrador(info.key), r = rec(info.key);
+    if (b) lec = { info, L, d: b, modo: 'responder', sec: Math.min(b.sec || 0, L.sections.length - 1) };
+    else if (r && r.ult) lec = { info, L, d: { seed: r.ult.seed, a: r.ult.a }, modo: 'resultado', sec: 0 };
+    else lec = { info, L, d: nuevoIntento(), modo: 'responder', sec: 0 };
+    pintarLeccion();
+  }
+  const nuevoIntento = () => ({ seed: (Math.random() * 2 ** 31) | 0, a: {}, sec: 0 });
+  function guardarBorrador() {
+    if (lec.modo !== 'responder') return;
+    lec.d.sec = lec.sec; lec.d.t = Date.now();
+    A.estado.drafts[lec.info.key] = lec.d; A.guardar();
+  }
+
+  function pintarLeccion(arriba = true) {
+    const { info, L, modo } = lec;
+    const r = rec(info.key);
+    const pasos = L.sections.map((s, i) => {
+      const qs = s.questions.filter(q => q.points > 0);
+      const c = qs.filter(q => contestada(q, lec.d.a[q.id])).length;
+      return `<button type="button" data-paso="${i}" class="${modo !== 'resultado' && i === lec.sec ? 'activo' : ''}${qs.length && c === qs.length && modo === 'responder' ? ' completa' : ''}">${i + 1}. ${CORTO[s.kind]}${qs.length && modo === 'responder' ? `<span class="cuenta">${c}/${qs.length}</span>` : ''}</button>`;
+    }).join('') + (r && r.ult && modo !== 'responder' ? `<button type="button" data-paso="res" class="${modo === 'resultado' ? 'activo' : ''}">Resultado</button>` : '');
+    let cuerpo;
+    if (modo === 'resultado') cuerpo = htmlResultado();
+    else cuerpo = htmlSeccion(L.sections[lec.sec]) + htmlNav();
+    app.innerHTML = `
+      <div class="miga"><a href="#/">Inicio</a> › <a href="#/nivel/${info.level}">${info.level}</a> › ${info.test ? 'Abschlusstest' : 'Lektion ' + info.n}</div>
+      <div class="lec-cab entre"><div><h1>${esc(info.test ? `Abschlusstest ${info.level}` : info.title)}</h1>
+        <div class="suave peq">${esc(nombreLec(info))}${r ? ` · mejor: <b>${fmt(r.best)} %</b> · ${r.n} ${r.n === 1 ? 'intento' : 'intentos'}` : ''}${modo === 'revision' ? ' · <span class="chip">Revisando tu último intento</span>' : ''}</div></div>
+        ${modo !== 'responder' ? `<button type="button" class="btn chico" data-acc="reintentar">Intentar de nuevo</button>` : ''}</div>
+      <nav class="pasos" aria-label="Secciones">${pasos}</nav>
+      <div id="cuerpo">${cuerpo}</div>`;
+    if (arriba) window.scrollTo({ top: 0 });
+  }
+
+  function htmlSeccion(s) {
+    const rev = lec.modo === 'revision';
+    let h = `<section class="tarjeta seccion-cab"><h2>${esc(s.title)}</h2>`;
+    if (s.kind === 'intro') {
+      h += (s.story ? `<div class="historia">${s.story}</div>` : '') +
+        `<p><b>${lec.info.test ? 'Partes del examen' : 'En esta lección aprenderás a:'}</b></p><ul class="objetivos">${s.goals.map(g => `<li>${g}</li>`).join('')}</ul>` +
+        (s.note ? `<p class="suave peq">${s.note}</p>` : '') +
+        `<p class="suave peq">Las secciones están arriba: puedes moverte entre ellas cuando quieras. Tus respuestas se guardan solas.</p>`;
+    } else if (s.kind === 'vocab') {
+      h += `<p>${s.intro}</p>${audioHtml(s.audio)}
+        <div class="leyenda"><span class="art-der">der</span> masculino <span class="art-die">die</span> femenino <span class="art-das">das</span> neutro <span class="art-pl">die</span> plural</div>
+        <table class="vocab"><tbody>${s.items.map(it => `<tr><td>${it.de}</td><td>${esc(it.es)}</td><td class="hablar">${botonVoz(it.say)}</td></tr>`).join('')}</tbody></table>`;
+    } else if (s.kind === 'dialog') {
+      const hayTrad = s.lines.some(x => x.showEs);
+      h += `<p>${s.intro}</p>${s.glossHint ? '<p class="suave peq">Toca las palabras subrayadas para ver su significado.</p>' : ''}${audioHtml(s.audio)}
+        ${hayTrad ? '<label class="opcion" style="padding-left:0"><input type="checkbox" id="ver-trad" checked> Mostrar la traducción</label>' : ''}
+        <div class="dialogo">${s.lines.map(x => `<div class="linea"><span class="quien">${esc(x.s)}:</span>${x.t}${x.showEs ? `<span class="trad">${esc(x.es)}</span>` : ''}</div>`).join('')}</div>`;
+    } else if (s.kind === 'gram') {
+      h += `<div class="gram">${s.html}</div>`;
+    } else if (s.kind === 'ueb') {
+      h += `<p>${s.intro}</p>`;
+    } else if (s.kind === 'lesen') {
+      h += `<p>${s.intro}</p><div class="lectura${s.compact ? ' compacto' : ''}">${s.paras.map(p => p === '' ? '<br>' : `<p>${p}</p>`).join('')}</div>`;
+    } else if (s.kind === 'hoer') {
+      h += `<p>${s.intro}</p>${audioHtml(s.audio)}
+        <details class="transcripcion"${rev ? ' open' : ''}><summary>${rev ? 'Transcripción' : 'Ver la transcripción (mejor después de contestar)'}</summary>
+        <div class="dialogo">${s.transcript.map(x => `<div class="linea"><span class="quien">${esc(x.s)}:</span>${esc(x.t)}</div>`).join('')}</div></details>`;
+    } else if (s.kind === 'schreiben') {
+      h += `<p>${s.intro}</p><p class="suave peq">Esta parte no se califica: escribe con calma y revisa tu texto con la gramática del nivel.</p>`;
+    }
+    h += '</section>';
+    h += s.questions.map((q, i) => htmlPregunta(q, i)).join('');
+    return h;
+  }
+
+  function htmlPregunta(q, i) {
+    const a = lec.d.a[q.id], rev = lec.modo === 'revision', dis = rev ? ' disabled' : '';
+    const nombre = `r-${q.id}`;
+    let cuerpo = '', fr = null;
+    if (rev) fr = calificar(q, a);
+    const ptsTxt = q.points > 0 ? `${String(q.points)} ${q.points === 1 ? 'punto' : 'puntos'}` : 'sin puntos';
+    if (q.type === 'radio' || q.type === 'check') {
+      const tipo = q.type === 'radio' ? 'radio' : 'checkbox';
+      const ok = q.type === 'radio' ? new Set([q.correct]) : new Set(q.correct);
+      const sel = q.type === 'radio' ? new Set(a == null ? [] : [a]) : new Set(Array.isArray(a) ? a : []);
+      cuerpo = orden(q.options.length, lec.d.seed, q.id).map(j => {
+        let cls = '';
+        if (rev) cls = ok.has(j) && sel.has(j) ? 'correcta' : sel.has(j) ? 'incorrecta' : ok.has(j) ? (q.type === 'check' ? 'faltó' : 'correcta') : '';
+        return `<label class="opcion ${cls}"><input type="${tipo}" name="${nombre}" data-q="${q.id}" value="${j}"${sel.has(j) ? ' checked' : ''}${dis}><span>${q.options[j]}</span></label>`;
+      }).join('');
+    } else if (q.type === 'tf') {
+      const op = lec.info.level === 'A1' ? ['Verdadero', 'Falso'] : ['Richtig', 'Falsch'];
+      cuerpo = [true, false].map((v, k) => {
+        let cls = '';
+        if (rev) cls = v === q.correct ? 'correcta' : a === v ? 'incorrecta' : '';
+        return `<label class="opcion ${cls}"><input type="radio" name="${nombre}" data-q="${q.id}" value="${v}"${a === v ? ' checked' : ''}${dis}><span>${op[k]}</span></label>`;
+      }).join('');
+    } else if (q.type === 'match') {
+      const ord = orden(q.pairs.length, lec.d.seed, q.id);
+      const izq = orden(q.pairs.length, lec.d.seed + 7, q.id);
+      cuerpo = `<div class="unir">${izq.map(i => {
+        const v = a && a[i] != null ? a[i] : '';
+        const cls = rev ? (v === i ? 'correcta' : 'incorrecta') : '';
+        return `<div class="izq">${q.pairs[i][0]}</div>
+          <select data-q="${q.id}" data-i="${i}" class="${cls}"${dis}><option value="">— elige —</option>${ord.map(j => `<option value="${j}"${v === j ? ' selected' : ''}>${q.pairs[j][1].replace(/<[^>]+>/g, '')}</option>`).join('')}</select>
+          ${rev && v !== i ? `<div class="sol">Correcta: ${q.pairs[i][1]}</div>` : ''}`;
+      }).join('')}</div>`;
+    } else if (q.type === 'text') {
+      cuerpo = `<textarea data-q="${q.id}" placeholder="Schreib hier…"${dis}>${esc(a || '')}</textarea>`;
+    }
+    let retro = '';
+    if (rev && fr != null) {
+      const g = r2(q.points * fr);
+      retro = fr === 1 ? `<div class="retro bien">Correcto · ${String(g)} de ${String(q.points)}</div>`
+        : fr === 0 ? `<div class="retro mal">${contestada(q, a) ? 'Incorrecto' : 'Sin contestar'} · 0 de ${String(q.points)}</div>`
+          : `<div class="retro medio">Parcialmente correcto · ${String(g)} de ${String(q.points)}</div>`;
+    }
+    const clsRev = rev && fr != null ? ` revisada ${fr === 1 ? 'bien' : fr === 0 ? 'mal' : 'medio'}` : '';
+    return `<div class="preg${clsRev}" id="p-${q.id}"><div class="enun"><span class="t">${q.label}</span><span class="pts">${ptsTxt}</span></div>
+      ${q.type === 'check' && !rev ? '<div class="suave peq" style="margin:-4px 0 6px">Puedes elegir varias.</div>' : ''}${cuerpo}${retro}</div>`;
+  }
+
+  function htmlNav() {
+    const { L, modo } = lec, i = lec.sec, ult = i === L.sections.length - 1;
+    const ant = i > 0 ? `<button type="button" class="btn" data-ir="${i - 1}">← ${esc(CORTO[L.sections[i - 1].kind])}</button>` : '<span></span>';
+    let sig;
+    if (!ult) sig = `<button type="button" class="btn prim" data-ir="${i + 1}">${esc(CORTO[L.sections[i + 1].kind])} →</button>`;
+    else if (modo === 'responder') sig = `<button type="button" class="btn prim" data-acc="enviar">Enviar respuestas</button>`;
+    else sig = `<button type="button" class="btn prim" data-paso="res">Ver resultado</button>`;
+    return `<div class="nav-sec">${ant}${sig}</div><div id="faltan"></div>`;
+  }
+
+  function htmlResultado() {
+    const { info, L } = lec, r = rec(info.key), u = r.ult;
+    const p = puntaje(L, u.a), ok = u.s >= info.pass;
+    const sig = siguiente(info.level, info.n);
+    return `<div class="tarjeta resultado">
+        <div class="suave">Tu calificación</div>
+        <div class="calif ${ok ? 'bien' : 'mal'}">${fmt(u.s)} %</div>
+        <p>${ok ? esc(L.completion) : `Te faltó para el ${info.pass} %. Repasa la gramática y las preguntas que fallaste, y vuelve a intentarlo.`}</p>
+        <div class="fila" style="justify-content:center">
+          <button type="button" class="btn" data-acc="revisar">Revisar mis respuestas</button>
+          <button type="button" class="btn${ok ? '' : ' prim'}" data-acc="reintentar">Intentar de nuevo</button>
+          ${ok && sig ? `<a class="btn prim" href="${urlLec(sig)}">Siguiente: ${esc(nombreLec(sig))} →</a>` : ''}
+        </div>
+        <table class="desglose"><tbody>${p.porSec.map(x => `<tr><td>${esc(x.titulo)}</td><td>${fmt(x.gan)} / ${fmt(x.max)}</td></tr>`).join('')}
+          <tr><td><b>Total</b></td><td>${fmt(p.total)} / 100</td></tr></tbody></table>
+        <p class="historial">Mejor calificación: ${fmt(r.best)} % · Intentos: ${r.n}${r.h && r.h.length > 1 ? ' · Anteriores: ' + r.h.slice(-8).reverse().map(e => `${fmt(e.s)} % (${fecha(e.at)})`).join(', ') : ''}</p>
+      </div>`;
+  }
+
+  function enviar(forzar) {
+    const { L, info } = lec;
+    const faltan = preguntas(L).filter(q => q.points > 0 && !contestada(q, lec.d.a[q.id]));
+    if (faltan.length && !forzar) {
+      const sec = L.sections.findIndex(s => s.questions.includes(faltan[0]));
+      document.getElementById('faltan').innerHTML = `<div class="faltan"><p><b>Te ${faltan.length === 1 ? 'falta 1 pregunta' : `faltan ${faltan.length} preguntas`} por contestar.</b> Las que dejes en blanco cuentan como incorrectas.</p>
+        <div class="fila"><button type="button" class="btn" data-acc="ir-falta" data-sec="${sec}" data-q="${faltan[0].id}">Ir a la primera sin contestar</button>
+        <button type="button" class="btn prim" data-acc="enviar-ya">Enviar de todos modos</button></div></div>`;
+      document.getElementById('faltan').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    const { total } = puntaje(L, lec.d.a);
+    const ahora = Date.now();
+    const r = Object.assign({ best: 0, n: 0, h: [] }, rec(info.key));
+    r.best = Math.max(r.best, total); r.n = (r.n || 0) + 1;
+    r.h = [...(r.h || []), { s: total, at: ahora }].slice(-30);
+    r.ult = { seed: lec.d.seed, a: lec.d.a, s: total, at: ahora };
+    r.t = ahora;
+    A.estado.lessons[info.key] = r;
+    A.estado.drafts[info.key] = { cleared: true, t: ahora };
+    A.guardar();
+    lec.modo = 'resultado';
+    pintarLeccion();
+  }
+
+  // ───────────────────────── gramática
+  function vistaGramaticaIndice(filtro) {
+    const niveles = filtro ? curso.levels.filter(l => l.id === filtro) : curso.levels;
+    if (!niveles.length) return vista404();
+    app.innerHTML = `
+      <div class="miga"><a href="#/">Inicio</a> › ${filtro ? `<a href="#/gramatica">Gramática</a> › ${filtro}` : 'Gramática'}</div>
+      <h1>Gramática${filtro ? ' · ' + filtro : ''}</h1>
+      <p class="suave">Todas las explicaciones de gramática del curso, para leerlas cuando quieras sin hacer la lección.</p>
+      ${!filtro ? `<div class="fila" style="margin-bottom:14px">${curso.levels.map(l => `<a class="btn chico" href="#/gramatica/${l.id}">${l.id}</a>`).join('')}</div>` : ''}
+      ${niveles.map(l => `<div class="tarjeta"><h2>${l.id} · ${esc(l.name)}</h2><ul class="lecciones">${l.lessons.filter(x => x.hasGram).map(x => `
+        <li><a href="#/gramatica/${l.id}/${x.n}"><span class="num">${x.n}</span><span><span class="ti">${esc(x.title)}</span>
+        <span class="sub">${esc(x.gram.join(' · '))}</span></span></a></li>`).join('')}</ul></div>`).join('')}`;
+  }
+  async function vistaGramatica(level, n) {
+    const l = nivel(level); const x = l && l.lessons.find(y => y.n === Number(n) && y.hasGram);
+    if (!x) return vista404();
+    app.innerHTML = '<p class="cargando">Cargando…</p>';
+    let L;
+    try { L = await json(`data/${level.toLowerCase()}/L${pad(x.n)}.json`); }
+    catch (e) { app.innerHTML = '<div class="tarjeta"><h2>No se pudo abrir</h2><p>Revisa tu conexión.</p></div>'; return; }
+    if (location.hash !== `#/gramatica/${level}/${n}`) return;
+    const s = L.sections.find(s => s.kind === 'gram');
+    const conGram = l.lessons.filter(y => y.hasGram), i = conGram.indexOf(x);
+    const ant = conGram[i - 1], sig = conGram[i + 1];
+    app.innerHTML = `
+      <div class="miga"><a href="#/">Inicio</a> › <a href="#/gramatica">Gramática</a> › <a href="#/gramatica/${level}">${level}</a> › Lektion ${x.n}</div>
+      <div class="entre"><div><h1>${esc(x.title)}</h1><div class="suave peq">${level} · Lektion ${x.n} · Grammatik</div></div>
+        <a class="btn chico" href="#/leccion/${level}/${x.n}">Abrir la lección</a></div>
+      <div class="tarjeta seccion-cab"><div class="gram">${s.html}</div></div>
+      ${s.questions.length ? `<p class="suave peq">Esta gramática tiene ${s.questions.length} preguntas de práctica dentro de la lección, además de la sección de Übungen.</p>` : ''}
+      <div class="nav-sec">${ant ? `<a class="btn" href="#/gramatica/${level}/${ant.n}">← Lektion ${ant.n}</a>` : '<span></span>'}
+        ${sig ? `<a class="btn" href="#/gramatica/${level}/${sig.n}">Lektion ${sig.n} →</a>` : ''}</div>`;
+    window.scrollTo({ top: 0 });
+  }
+
+  // ───────────────────────── tarjetas de vocabulario (repetición espaciada)
+  const INTERVALOS = [0, 1, 3, 7, 14, 30, 60, 120]; // días según la caja
+  const NUEVAS = 15;
+  let vocab = null, sesion = null;
+  const prefT = () => { try { return Object.assign({ niveles: ['A1'], dir: 'de-es' }, JSON.parse(localStorage.getItem('dk-tarjetas'))); } catch (e) { return { niveles: ['A1'], dir: 'de-es' }; } };
+  function cuentaTarjetas() {
+    if (!vocab) return { hoy: '…' };
+    const pf = prefT(), hoy = hoyDia(), c = A.estado.cards;
+    const sel = vocab.filter(v => pf.niveles.includes(v.l));
+    const venc = sel.filter(v => c[v.id] && c[v.id].d <= hoy).length;
+    const nuevas = Math.min(NUEVAS, sel.filter(v => !c[v.id]).length);
+    return { hoy: venc + nuevas, venc, nuevas, sabidas: sel.filter(v => c[v.id] && c[v.id].b >= 3).length, total: sel.length, vistas: sel.filter(v => c[v.id]).length };
+  }
+  function armarSesion() {
+    const pf = prefT(), hoy = hoyDia(), c = A.estado.cards;
+    const sel = vocab.filter(v => pf.niveles.includes(v.l));
+    const venc = sel.filter(v => c[v.id] && c[v.id].d <= hoy).sort((a, b) => c[a.id].d - c[b.id].d);
+    const nuevas = sel.filter(v => !c[v.id]).slice(0, NUEVAS);
+    sesion = { cola: [...venc, ...nuevas], vuelta: false, hechas: 0, total: venc.length + nuevas.length };
+  }
+  async function vistaTarjetas() {
+    app.innerHTML = '<p class="cargando">Cargando…</p>';
+    if (!vocab) try { vocab = await json('data/vocab.json'); } catch (e) { app.innerHTML = '<div class="tarjeta"><p>No se pudo cargar el vocabulario.</p></div>'; return; }
+    if (location.hash !== '#/tarjetas') return;
+    if (!sesion) armarSesion();
+    pintarTarjetas();
+  }
+  function pintarTarjetas() {
+    const pf = prefT(), st = cuentaTarjetas();
+    const v = sesion.cola[0];
+    const frente = v && (pf.dir === 'de-es' ? `<div>${v.de}</div>${botonVoz(v.say)}` : `<div>${esc(v.es)}</div>`);
+    const atras = v && (pf.dir === 'de-es' ? esc(v.es) : `${v.de} ${botonVoz(v.say)}`);
+    const caja = v && A.estado.cards[v.id] ? A.estado.cards[v.id].b : null;
+    const dias = b => { const d = INTERVALOS[Math.min(b, INTERVALOS.length - 1)]; return d === 0 ? 'hoy' : d === 1 ? '1 día' : d + ' días'; };
+    app.innerHTML = `
+      <div class="miga"><a href="#/">Inicio</a> › Tarjetas</div>
+      <h1>Tarjetas de vocabulario</h1>
+      <div class="tarjeta">
+        <div class="entre"><div class="elegir-niveles">${curso.levels.map(l => `<label><input type="checkbox" data-nivel="${l.id}"${pf.niveles.includes(l.id) ? ' checked' : ''}> ${l.id}</label>`).join('')}</div>
+          <div class="fila"><button type="button" class="btn chico" data-acc="dir">${pf.dir === 'de-es' ? 'Alemán → español' : 'Español → alemán'}</button></div></div>
+        <p class="suave peq" style="margin-top:10px">${st.vistas} de ${st.total} palabras vistas · ${st.sabidas} bien aprendidas · hoy: ${st.venc} para repasar y ${st.nuevas} nuevas. Las palabras que sabes vuelven cada vez más espaciadas (1, 3, 7, 14, 30… días).</p>
+      </div>
+      ${v ? `<div class="tarjeta tarjeta-vocab" data-acc="voltear">
+          <div class="meta">${v.l} · Lektion ${v.n}${caja == null ? ' · <span class="chip">nueva</span>' : ''} · ${sesion.hechas + 1} de ${sesion.total}${sesion.cola.length > sesion.total - sesion.hechas ? ' (+ repeticiones)' : ''}</div>
+          ${frente}
+          ${sesion.vuelta ? `<div class="resp">${atras}</div>` : '<div class="suave peq">Piensa la respuesta y toca la tarjeta</div>'}
+        </div>
+        ${sesion.vuelta ? `<div class="califica">
+          <button type="button" class="btn" data-cal="0">Otra vez<small>la repito hoy</small></button>
+          <button type="button" class="btn" data-cal="1">Difícil<small>mañana</small></button>
+          <button type="button" class="btn prim" data-cal="2">La sabía<small>en ${dias((caja ?? 0) + 1)}</small></button>
+        </div>` : `<div class="fila" style="justify-content:center"><button type="button" class="btn prim" data-acc="voltear">Mostrar respuesta</button></div>`}`
+      : `<div class="tarjeta" style="text-align:center"><h2>Fertig! No hay más tarjetas por hoy.</h2>
+          <p class="suave">${pf.niveles.length ? 'Vuelve mañana o agrega otro nivel arriba.' : 'Elige al menos un nivel arriba.'}</p>
+          <button type="button" class="btn" data-acc="mas-nuevas">Estudiar ${NUEVAS} palabras nuevas más</button></div>`}`;
+  }
+  function calificarTarjeta(cal) {
+    const v = sesion.cola.shift(), c = A.estado.cards, hoy = hoyDia();
+    const ant = c[v.id] ? c[v.id].b : 0;
+    let b, d;
+    if (cal === 0) { b = 0; d = hoy; sesion.cola.splice(Math.min(sesion.cola.length, 4), 0, v); }
+    else if (cal === 1) { b = Math.max(1, ant); d = hoy + 1; sesion.hechas++; }
+    else { b = Math.min(ant + 1, INTERVALOS.length - 1); d = hoy + INTERVALOS[b]; sesion.hechas++; }
+    c[v.id] = { b, d, t: Date.now() };
+    A.guardar();
+    sesion.vuelta = false;
+    pintarTarjetas();
+  }
+
+  // ───────────────────────── ajustes
+  let instalar = null;
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instalar = e; if (location.hash === '#/ajustes') vistaAjustes(); });
+  async function audiosGuardados() {
+    if (!('caches' in window)) return new Set();
+    const c = await caches.open('dk-audio');
+    return new Set((await c.keys()).map(r => new URL(r.url).pathname.replace(/^.*\/audio\//, 'audio/')));
+  }
+  async function vistaAjustes() {
+    const temaAct = localStorage.getItem('dk-tema') || 'auto';
+    const sync = A.sync;
+    const guardados = await audiosGuardados();
+    if (location.hash !== '#/ajustes') return;
+    const enIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) && !window.navigator.standalone;
+    app.innerHTML = `
+      <div class="miga"><a href="#/">Inicio</a> › Ajustes</div>
+      <h1>Ajustes</h1>
+
+      <div class="tarjeta" id="sync">
+        <h2>Usar mi avance en varios dispositivos</h2>
+        ${A.conectado ? `
+          <p><span class="chip ${sync.fase === 'error' ? 'mal' : 'bien'}">${sync.fase === 'error' ? 'Error' : 'Conectado'}</span>
+          ${sync.fase === 'error' ? esc(sync.msg) : sync.ultima ? 'Última sincronización: ' + hace(sync.ultima) + '.' : ''}</p>
+          <p class="suave peq">Tu avance se guarda en un Gist secreto de tu cuenta de GitHub y se sincroniza solo cada vez que respondes, al abrir el sitio y al cambiar de app. En otro dispositivo, entra aquí y pega el mismo token.</p>
+          <div class="fila"><button type="button" class="btn prim" data-acc="sync-ya">Sincronizar ahora</button>
+            <a class="btn" href="https://gist.github.com/${esc(A.gist)}" target="_blank" rel="noopener">Ver el Gist</a>
+            <button type="button" class="btn peligro" data-acc="desconectar">Desconectar este dispositivo</button></div>`
+        : `
+          <p>Ahora tu avance solo está en este navegador. Para seguir en otro dispositivo, conéctalo a tu cuenta de GitHub. Es gratis y se configura una vez en cada dispositivo:</p>
+          <ol class="pasos-token">
+            <li>Abre <a href="https://github.com/settings/tokens/new?scopes=gist&description=Deutsch%20A1-C2" target="_blank" rel="noopener">crear un token en GitHub</a> (ya viene marcado solo el permiso <b>gist</b>).</li>
+            <li>En <b>Expiration</b> elige <b>No expiration</b> (o la fecha que prefieras) y toca <b>Generate token</b>.</li>
+            <li>Copia el token (empieza con <code>ghp_</code>) y pégalo aquí. Guárdalo en un lugar seguro: lo usarás en tus otros dispositivos.</li>
+          </ol>
+          <div class="campo"><label for="token">Token de GitHub</label><input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="ghp_…"></div>
+          <div class="fila"><button type="button" class="btn prim" data-acc="conectar">Conectar</button><span id="msg-sync" class="suave peq"></span></div>
+          <p class="suave peq" style="margin-top:10px">El token solo puede leer y escribir tus Gists, no tus repositorios. Se queda guardado en este navegador.</p>`}
+      </div>
+
+      <div class="tarjeta">
+        <h2>Escuchar sin internet</h2>
+        <p class="suave peq">Cada audio se guarda la primera vez que lo escuchas. Para tener un nivel completo sin internet (por ejemplo, antes de un viaje), descárgalo aquí. Cada nivel pesa unos 12–16 MB.</p>
+        ${curso.levels.map(l => { const n = l.audio.filter(a => guardados.has(a)).length; return `<div class="niv-desc"><span><b>${l.id}</b> <span class="suave peq">${n} de ${l.audio.length} audios guardados</span></span>
+          ${n < l.audio.length ? `<button type="button" class="btn chico" data-bajar="${l.id}">Descargar</button>` : '<span class="chip bien">Listo</span>'}</div>`; }).join('')}
+        ${guardados.size ? '<div class="fila" style="margin-top:10px"><button type="button" class="btn chico peligro" data-acc="borrar-audios">Borrar los audios guardados</button></div>' : ''}
+      </div>
+
+      <div class="tarjeta">
+        <h2>Instalar como app</h2>
+        ${instalar ? '<p>Instálala para abrirla desde tu pantalla de inicio, a pantalla completa y sin internet.</p><button type="button" class="btn prim" data-acc="instalar">Instalar</button>'
+          : enIOS ? '<p>En iPhone o iPad: abre este sitio en Safari, toca <b>Compartir</b> y luego <b>Agregar a inicio</b>.</p>'
+          : window.matchMedia('(display-mode: standalone)').matches ? '<p>Ya la estás usando como app.</p>'
+          : '<p>En el celular, abre el menú del navegador y elige <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>. En la computadora, busca el ícono de instalar en la barra de direcciones.</p>'}
+      </div>
+
+      <div class="tarjeta">
+        <h2>Tema</h2>
+        <div class="tema-opc">${[['auto', 'Automático'], ['claro', 'Claro'], ['oscuro', 'Oscuro']].map(([v, t]) => `<button type="button" class="btn chico${temaAct === v ? ' prim' : ''}" data-tema="${v}">${t}</button>`).join('')}</div>
+      </div>
+
+      <div class="tarjeta">
+        <h2>Respaldo en archivo</h2>
+        <p class="suave peq">Descarga tu avance en un archivo o súbelo en otro navegador. Al subirlo se combina con lo que ya tienes (no se pierde nada).</p>
+        <div class="fila"><button type="button" class="btn" data-acc="exportar">Descargar mi avance</button>
+          <label class="btn">Subir un respaldo<input type="file" accept="application/json,.json" id="importar" hidden></label></div>
+      </div>
+
+      <div class="tarjeta">
+        <h2>Borrar mi avance</h2>
+        <p class="suave peq">Borra calificaciones, respuestas guardadas y tarjetas de este dispositivo${A.conectado ? '. Si estás conectado a GitHub, primero desconéctalo o el avance volverá en la siguiente sincronización' : ''}.</p>
+        <div class="fila"><button type="button" class="btn peligro" data-acc="borrar">Borrar todo mi avance</button><span id="confirma-borrar"></span></div>
+      </div>
+      <p class="suave peq" id="version">Deutsch A1–C2 · 78 lecciones · 222 audios.</p>`;
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('version');
+  }
+  async function bajarNivel(id, boton) {
+    const l = nivel(id); if (!('caches' in window)) { aviso('Este navegador no permite guardar audios.'); return; }
+    const c = await caches.open('dk-audio');
+    const ya = await audiosGuardados();
+    const faltan = l.audio.filter(a => !ya.has(a));
+    boton.disabled = true;
+    let n = 0;
+    for (const a of faltan) {
+      try { await c.add(a); } catch (e) { aviso('Se interrumpió la descarga. Revisa tu conexión.'); boton.disabled = false; boton.textContent = 'Reintentar'; return; }
+      boton.textContent = `${++n} / ${faltan.length}`;
+    }
+    aviso(`Audios de ${id} guardados: ya puedes escucharlos sin internet.`);
+    if (location.hash === '#/ajustes') vistaAjustes();
+  }
+
+  // ───────────────────────── eventos
+  document.addEventListener('click', async e => {
+    const t = e.target.closest('[data-decir],[data-vel],[data-paso],[data-ir],[data-acc],[data-cal],[data-tema],[data-bajar]');
+    if (!t) return;
+    if (t.dataset.decir != null) { e.preventDefault(); e.stopPropagation(); hablar(t.dataset.decir); return; }
+    if (t.dataset.vel) {
+      const box = t.closest('.audio'); box.querySelector('audio').playbackRate = Number(t.dataset.vel);
+      box.querySelectorAll('[data-vel]').forEach(b => b.classList.toggle('activo', b === t)); return;
+    }
+    if (t.dataset.paso != null && lec) {
+      if (t.dataset.paso === 'res') { lec.modo = 'resultado'; pintarLeccion(); return; }
+      if (lec.modo === 'resultado') lec.modo = 'revision';
+      lec.sec = Number(t.dataset.paso); guardarBorrador(); pintarLeccion(); return;
+    }
+    if (t.dataset.ir != null && lec) { lec.sec = Number(t.dataset.ir); guardarBorrador(); pintarLeccion(); return; }
+    if (t.dataset.cal != null) { calificarTarjeta(Number(t.dataset.cal)); return; }
+    if (t.dataset.tema) {
+      if (t.dataset.tema === 'auto') { localStorage.removeItem('dk-tema'); delete document.documentElement.dataset.tema; }
+      else { localStorage.setItem('dk-tema', t.dataset.tema); document.documentElement.dataset.tema = t.dataset.tema; }
+      vistaAjustes(); return;
+    }
+    if (t.dataset.bajar) { bajarNivel(t.dataset.bajar, t); return; }
+    const acc = t.dataset.acc;
+    if (acc === 'enviar') enviar(false);
+    else if (acc === 'enviar-ya') enviar(true);
+    else if (acc === 'ir-falta') { lec.sec = Number(t.dataset.sec); guardarBorrador(); pintarLeccion(false); document.getElementById('p-' + t.dataset.q)?.scrollIntoView({ block: 'center' }); }
+    else if (acc === 'revisar') { lec.modo = 'revision'; lec.sec = lec.L.sections.findIndex(s => s.questions.some(q => q.points > 0)); pintarLeccion(); }
+    else if (acc === 'reintentar') { lec.d = nuevoIntento(); lec.modo = 'responder'; lec.sec = 0; pintarLeccion(); }
+    else if (acc === 'voltear') { if (!sesion.vuelta) { sesion.vuelta = true; pintarTarjetas(); } }
+    else if (acc === 'dir') { const pf = prefT(); pf.dir = pf.dir === 'de-es' ? 'es-de' : 'de-es'; localStorage.setItem('dk-tarjetas', JSON.stringify(pf)); sesion.vuelta = false; pintarTarjetas(); }
+    else if (acc === 'mas-nuevas') {
+      const pf = prefT(), c = A.estado.cards;
+      sesion.cola = vocab.filter(v => pf.niveles.includes(v.l) && !c[v.id]).slice(0, NUEVAS); sesion.total = sesion.cola.length; sesion.hechas = 0; pintarTarjetas();
+    }
+    else if (acc === 'conectar') {
+      const tok = document.getElementById('token').value.trim(), msg = document.getElementById('msg-sync');
+      if (!/^(ghp_|github_pat_|gho_)/.test(tok)) { msg.textContent = 'Pega el token completo (empieza con ghp_).'; return; }
+      t.disabled = true; msg.textContent = 'Conectando…';
+      try { await A.conectar(tok); aviso('Listo: tu avance ya se sincroniza con GitHub.'); vistaAjustes(); }
+      catch (err) { msg.textContent = err.message || 'No se pudo conectar.'; t.disabled = false; }
+    }
+    else if (acc === 'sync-ya') { await A.sincronizar(); if (location.hash === '#/ajustes') vistaAjustes(); }
+    else if (acc === 'desconectar') { A.desconectar(); aviso('Este dispositivo ya no se sincroniza. Tu avance sigue guardado aquí y en el Gist.'); vistaAjustes(); }
+    else if (acc === 'instalar' && instalar) { instalar.prompt(); await instalar.userChoice; instalar = null; vistaAjustes(); }
+    else if (acc === 'exportar') {
+      const blob = new Blob([JSON.stringify(A.estado, null, 1)], { type: 'application/json' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+      a.download = `deutsch-avance-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    }
+    else if (acc === 'borrar-audios') { await caches.delete('dk-audio'); aviso('Audios borrados.'); vistaAjustes(); }
+    else if (acc === 'borrar') {
+      document.getElementById('confirma-borrar').innerHTML = '<button type="button" class="btn peligro" data-acc="borrar-si">Sí, borrar todo</button> <span class="suave peq">No se puede deshacer.</span>';
+    }
+    else if (acc === 'borrar-si') { A.borrarTodo(); sesion = null; aviso('Avance borrado.'); vistaAjustes(); }
+  });
+
+  document.addEventListener('change', e => {
+    const t = e.target;
+    if (t.id === 'ver-trad') { document.querySelectorAll('.trad').forEach(x => { x.hidden = !t.checked; }); return; }
+    if (t.dataset.nivel) {
+      const pf = prefT();
+      pf.niveles = [...document.querySelectorAll('[data-nivel]')].filter(x => x.checked).map(x => x.dataset.nivel);
+      localStorage.setItem('dk-tarjetas', JSON.stringify(pf)); armarSesion(); pintarTarjetas(); return;
+    }
+    if (t.id === 'importar' && t.files[0]) {
+      t.files[0].text().then(txt => {
+        const s = JSON.parse(txt);
+        if (!s || s.v !== 1) throw new Error();
+        A.mezclarCon(s); aviso('Respaldo combinado con tu avance.');
+      }).catch(() => aviso('Ese archivo no es un respaldo de este curso.'));
+      return;
+    }
+    if (!lec || lec.modo !== 'responder' || !t.dataset.q) return;
+    const q = preguntas(lec.L).find(x => x.id === t.dataset.q); if (!q) return;
+    const a = lec.d.a;
+    if (q.type === 'radio') a[q.id] = Number(t.value);
+    else if (q.type === 'tf') a[q.id] = t.value === 'true';
+    else if (q.type === 'check') a[q.id] = [...document.querySelectorAll(`input[data-q="${q.id}"]:checked`)].map(x => Number(x.value));
+    else if (q.type === 'match') { a[q.id] = a[q.id] || {}; if (t.value === '') delete a[q.id][t.dataset.i]; else a[q.id][t.dataset.i] = Number(t.value); }
+    guardarBorrador();
+    actualizarPasos();
+  });
+  let textoT;
+  document.addEventListener('input', e => {
+    const t = e.target;
+    if (t.tagName !== 'TEXTAREA' || !lec || lec.modo !== 'responder' || !t.dataset.q) return;
+    lec.d.a[t.dataset.q] = t.value;
+    clearTimeout(textoT); textoT = setTimeout(guardarBorrador, 600);
+  });
+  function actualizarPasos() {
+    document.querySelectorAll('.pasos [data-paso]').forEach(b => {
+      const s = lec.L.sections[Number(b.dataset.paso)]; if (!s) return;
+      const qs = s.questions.filter(q => q.points > 0); if (!qs.length) return;
+      const c = qs.filter(q => contestada(q, lec.d.a[q.id])).length;
+      const cu = b.querySelector('.cuenta'); if (cu) cu.textContent = `${c}/${qs.length}`;
+      b.classList.toggle('completa', c === qs.length);
+    });
+  }
+  // Un solo audio a la vez
+  document.addEventListener('play', e => { document.querySelectorAll('audio').forEach(a => { if (a !== e.target) a.pause(); }); }, true);
+
+  // Palabras con significado (glosas)
+  const globo = document.getElementById('globo');
+  function mostrarGlosa(el) {
+    globo.textContent = el.dataset.m; globo.hidden = false;
+    const r = el.getBoundingClientRect(), g = globo.getBoundingClientRect();
+    let x = r.left + r.width / 2 - g.width / 2; x = Math.max(8, Math.min(window.innerWidth - g.width - 8, x));
+    let y = r.top - g.height - 8; if (y < 60) y = r.bottom + 8;
+    globo.style.left = x + 'px'; globo.style.top = y + 'px';
+  }
+  document.addEventListener('click', e => { const g = e.target.closest('.gl'); if (g) mostrarGlosa(g); else globo.hidden = true; });
+  document.addEventListener('focusin', e => { const g = e.target.closest && e.target.closest('.gl'); if (g) mostrarGlosa(g); });
+  document.addEventListener('mouseover', e => { const g = e.target.closest && e.target.closest('.gl'); if (g && matchMedia('(hover: hover)').matches) mostrarGlosa(g); });
+  document.addEventListener('mouseout', e => { if (e.target.closest && e.target.closest('.gl') && matchMedia('(hover: hover)').matches) globo.hidden = true; });
+  window.addEventListener('scroll', () => { globo.hidden = true; }, { passive: true });
+
+  // Sincronización en la barra
+  const botonSync = document.getElementById('estado-sync');
+  A.alCambiarSync(st => {
+    botonSync.hidden = st.fase === 'apagado';
+    botonSync.className = 'sync ' + (st.fase === 'trabajando' ? 'trabajando' : st.fase === 'error' ? 'error' : 'ok');
+    botonSync.textContent = st.fase === 'trabajando' ? 'Sincronizando' : st.fase === 'error' ? 'Sin sincronizar' : 'Sincronizado';
+    botonSync.title = st.fase === 'error' ? st.msg : st.ultima ? 'Última sincronización: ' + hace(st.ultima) : '';
+  });
+  botonSync.addEventListener('click', () => { if (A.sync.fase === 'error') location.hash = '#/ajustes'; else A.sincronizar(); });
+  document.addEventListener('avance-remoto', () => {
+    const h = location.hash;
+    if (h === '' || h === '#/' || h.startsWith('#/nivel/')) router();
+    else if (h === '#/tarjetas' && sesion && !sesion.hechas) { armarSesion(); pintarTarjetas(); }
+  });
+
+  // ───────────────────────── rutas
+  async function router() {
+    globo.hidden = true;
+    const h = location.hash.replace(/^#\/?/, '');
+    const p = h.split('/').filter(Boolean).map(decodeURIComponent);
+    document.querySelectorAll('.menu a').forEach(a => a.classList.toggle('activo',
+      a.dataset.ruta === (p[0] === 'gramatica' ? 'gramatica' : p[0] === 'tarjetas' ? 'tarjetas' : p[0] === 'ajustes' ? 'ajustes' : !p[0] || p[0] === 'nivel' || p[0] === 'leccion' ? 'inicio' : '')));
+    if (p[0] !== 'leccion') lec = null;
+    if (p[0] !== 'tarjetas') sesion = null;
+    if (!p[0]) vistaInicio();
+    else if (p[0] === 'nivel') vistaNivel(p[1]);
+    else if (p[0] === 'leccion') await vistaLeccion(p[1], p[2]);
+    else if (p[0] === 'gramatica') p[2] ? await vistaGramatica(p[1], p[2]) : vistaGramaticaIndice(p[1]);
+    else if (p[0] === 'tarjetas') await vistaTarjetas();
+    else if (p[0] === 'ajustes') await vistaAjustes();
+    else vista404();
+    if (!p[0] || p[0] === 'nivel' || p[0] === 'ajustes' || (p[0] === 'gramatica' && !p[2])) window.scrollTo({ top: 0 });
+  }
+  window.addEventListener('hashchange', router);
+
+  // ───────────────────────── arranque
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('message', e => {
+      if (e.data && e.data.version) { const v = document.getElementById('version'); if (v) v.textContent += ` Versión ${e.data.version}.`; }
+    });
+    let recargado = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!recargado && navigator.serviceWorker.controller) { recargado = true; aviso('Se actualizó el curso a la versión más reciente.'); } });
+  }
+  json('data/curso.json').then(c => {
+    curso = c;
+    json('data/vocab.json').then(v => { vocab = v; if (!location.hash || location.hash === '#/') vistaInicio(); }).catch(() => {});
+    router();
+  }).catch(() => { app.innerHTML = '<div class="tarjeta"><h2>No se pudo cargar el curso</h2><p>Revisa tu conexión y vuelve a abrir la página.</p></div>'; });
+})();

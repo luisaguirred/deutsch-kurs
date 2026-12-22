@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#1d4ed8"/>
+  <text x="256" y="318" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="700" font-size="230" fill="#fff">De</text>
+  <rect x="128" y="368" width="86" height="30" rx="8" fill="#111827"/>
+  <rect x="213" y="368" width="86" height="30" fill="#dc2626"/>
+  <rect x="298" y="368" width="86" height="30" rx="8" fill="#facc15"/>
+  <rect x="290" y="368" width="16" height="30" fill="#facc15"/>
+  <rect x="206" y="368" width="16" height="30" fill="#dc2626"/>
+</svg>
