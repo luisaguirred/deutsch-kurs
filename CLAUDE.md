@@ -25,11 +25,36 @@ Idioma de la interfaz: español (México, punto decimal). No es para alumnos.
   con repetición espaciada (cajas 0, 1, 3, 7, 14, 30, 60, 120 días) y voz del navegador.
 - Sin bibliotecas ni CDN; sin emojis en la interfaz.
 
+## Meta B2–C1 en 2027 (pedido del 29 de diciembre de 2026)
+El maestro quiere llegar a B2–C1 en 2027. Se agrega, **nivel por nivel** («termina todo A1 primero
+y luego todo A2 y así»), lo mismo que en el sitio english-everyday:
+- **Prácticas** por lección (`practice/<nivel>-lNN.js` en EduOffline; 4 por lección en A1, de
+  unas 1.7 h cada una): lectura, audio (Piper local), ejercicios, escritura y expresión oral. Se
+  aprueban con 70 %. Ruta `#/practica/A1/5/2`, datos `docs/data/a1/A1-05-P2.json`; su registro en el
+  avance es uno más (`A1-05-P2`) en `dk-avance-v1`, así que el Gist no cambia.
+- **Explicación de cada reactivo** (lecciones y prácticas), visible al revisar si te equivocaste.
+- **Horas del MCER** por nivel (meta A1 100, A2 100, B1 200, B2 200, C1 200) con el modelo de
+  tiempo de `course.js` (vista `#/horas`). Cuentan lecciones y prácticas aprobadas y videos vistos.
+- **Un video corto por lección** (`docs/video/<nivel>/A1-05.mp4`, en A1–A2 narración en español
+  con ejemplos en alemán; de B1 en adelante todo en alemán). Visto = llegar al final o el botón;
+  se guarda como registro `A1-05-V`. Los videos no se guardan sin internet (pesan mucho).
+- **Plan 2027** (`#/plan`): 52 semanas desde el 4 de enero de 2027, cada nivel ocupa las semanas
+  que le tocan según sus horas; la semana actual aparece en el inicio.
+- Estado: A1 completo (48 prácticas, 12 videos, 104 h). A2–C1: solo lecciones por ahora.
+- C2 se queda como estaba (solo lecciones, sin horas).
+- Límite de GitHub Pages: 1 GB por sitio. Los videos de A1 pesan unos 2 MB cada uno.
+
 ## Cómo se actualiza
-    node tools/importar.mjs     # copia fuentes (fuente/) y audios (64 kb/s mono) desde EduOffline
+    # en EduOffline (contenido/Cursos/Deutsch): audios de prácticas y videos, si cambiaron
+    node tools/practice_audio.js A1 > jobs.json && ~/.local/share/piper-tts/bin/python tools/piper_gen.py jobs.json
+    node tools/video.js A1      # guiones en video/a1.js → video/a1/A1-NN.mp4 (Kokoro + Piper + VAAPI)
+    # aquí:
+    node tools/importar.mjs     # copia fuentes (fuente/: lecciones, course.js, explain/, practice/),
+                                # audios (64 kb/s mono) y videos desde EduOffline
     node tools/build.mjs        # genera docs/data/*, docs/sw.js (versión = hash del contenido)
     python3 -m http.server 8090 -d docs &   # y luego:
-    node tools/probar.cjs       # contesta bien las 78 lecciones en Chromium: deben dar 100 %
+    node tools/probar.cjs       # contesta bien lecciones y prácticas en Chromium (100 %) y revisa
+                                # que cada error muestre su explicación; acepta filtros: A1 A2-03
     TOKEN=$(gh auth token) node tools/probar-sync.cjs   # prueba el Gist (crea uno y lo borra)
 `docs/data/` y `docs/sw.js` se regeneran completos: no editarlos a mano. La fuente de verdad
 del contenido es EduOffline; si se corrige una lección allá, reimportar.

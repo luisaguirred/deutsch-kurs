@@ -1,5 +1,6 @@
 // Service worker de Deutsch A1–C2 (lo genera tools/build.mjs: no editar docs/sw.js).
 // - El sitio y las lecciones se guardan al instalar: funcionan sin internet.
+// - Los videos no se guardan (pesan mucho): necesitan internet.
 // - Los audios se guardan la primera vez que se escuchan o al descargar un nivel en Ajustes.
 const VERSION = '__VERSION__';
 const SHELL = [/*SHELL*/];
@@ -53,6 +54,7 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
+  if (url.pathname.includes('/video/')) return; // los videos van directo a internet (no se guardan)
   if (url.pathname.includes('/audio/')) { e.respondWith(audio(e)); return; }
   if (req.mode === 'navigate') {
     e.respondWith(fetch(req).catch(() => caches.match('./index.html', { ignoreSearch: true }).then(r => r || caches.match('./'))));

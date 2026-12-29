@@ -1,4 +1,4 @@
-// Prueba en Chromium: abre cada lección, contesta todo correctamente sección por sección
+// Prueba en Chromium: abre cada lección y cada práctica, contesta todo correctamente sección por sección
 // y verifica que la calificación sea 100 %, sin errores en la consola.
 // Requiere el sitio servido en :8090 (python3 -m http.server 8090 -d docs).
 // Uso: node tools/probar.cjs [A1-05 ...]   ·  CAPTURAS=1 guarda capturas en /tmp de la sesión
@@ -17,11 +17,16 @@ const filtro = process.argv.slice(2);
   await p.goto(BASE);
   await p.waitForSelector('.niveles');
   let fallos = 0, n = 0;
+  const items = [];
   for (const l of curso.levels) for (const x of l.lessons) {
-    if (filtro.length && !filtro.includes(x.key)) continue;
+    items.push({ key: x.key, url: `#/leccion/${l.id}/${x.n}`, file: `${l.id.toLowerCase()}/L${String(x.n).padStart(2, '0')}.json` });
+    for (const f of x.forms || []) items.push({ key: f.key, url: `#/practica/${l.id}/${x.n}/${f.p}`, file: `${l.id.toLowerCase()}/${f.key}.json` });
+  }
+  for (const x of items) {
+    if (filtro.length && !filtro.some(f => x.key === f || x.key.startsWith(f + '-'))) continue;
     n++;
-    const L = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'docs', 'data', l.id.toLowerCase(), `L${String(x.n).padStart(2, '0')}.json`)));
-    await p.goto(BASE + `#/leccion/${l.id}/${x.n}`);
+    const L = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'docs', 'data', x.file)));
+    await p.goto(BASE + x.url);
     await p.waitForSelector('.pasos');
     if (await p.$('[data-acc=reintentar]')) { await p.click('[data-acc=reintentar]'); }
     for (let i = 0; i < L.sections.length; i++) {
@@ -48,9 +53,29 @@ const filtro = process.argv.slice(2);
     await p.waitForSelector('.preg.revisada');
     if (await p.$('.preg.revisada.mal, .preg.revisada.medio')) { fallos++; console.log('FALLA revisión con errores marcados', x.key); }
   }
+  // Explicaciones: una práctica enviada en blanco debe mostrar «¿Por qué?» en cada reactivo
+  const pr = items.find(x => /-P\d$/.test(x.key));
+  if (pr) {
+    await p.goto(BASE + '#/ajustes'); await p.evaluate(() => localStorage.clear()); await p.reload();
+    await p.goto(BASE + pr.url); await p.waitForSelector('.pasos');
+    const ult = await p.$$eval('.pasos [data-paso]:not([data-paso=res])', bs => bs.length - 1);
+    await p.click(`[data-paso="${ult}"]`); await p.click('[data-acc=enviar]'); await p.click('[data-acc=enviar-ya]');
+    await p.click('[data-acc=revisar]'); await p.waitForSelector('.preg.revisada');
+    const L = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'docs', 'data', pr.file)));
+    let malas = 0, exps = 0;
+    for (let i = 0; i < L.sections.length; i++) {
+      if (!L.sections[i].questions.some(q => q.points > 0)) continue;
+      await p.click(`[data-paso="${i}"]`);
+      malas += (await p.$$('.preg.revisada.mal')).length; exps += (await p.$$('.explica')).length;
+    }
+    if (!malas || malas !== exps) { fallos++; console.log('FALLA explicaciones', pr.key, malas, 'errores', exps, 'explicaciones'); }
+    else console.log(`Explicaciones ${pr.key}: ${exps} de ${malas} errores.`);
+    for (const r of ['#/plan', '#/horas', '#/nivel/A1', '#/']) { await p.goto(BASE + r); await p.waitForTimeout(300); }
+    if (errores.length) { fallos++; console.log('FALLA vistas nuevas', errores.splice(0).join(' | ')); }
+  }
   if (process.env.CAPTURAS) {
     const dir = process.env.CAPTURAS;
-    const tomas = [['inicio', ''], ['nivel', '#/nivel/A1'], ['leccion', '#/leccion/A2/3'], ['gramatica', '#/gramatica/B1/2'], ['tarjetas', '#/tarjetas'], ['ajustes', '#/ajustes']];
+    const tomas = [['inicio', ''], ['nivel', '#/nivel/A1'], ['leccion', '#/leccion/A2/3'], ['practica', '#/practica/A1/5/2'], ['plan', '#/plan'], ['horas', '#/horas'], ['gramatica', '#/gramatica/B1/2'], ['tarjetas', '#/tarjetas'], ['ajustes', '#/ajustes']];
     for (const [vp, w, h] of [['pc', 1100, 900], ['cel', 390, 844]]) {
       await p.setViewportSize({ width: w, height: h });
       for (const [nom, ruta] of tomas) { await p.goto(BASE + ruta); await p.waitForTimeout(500); await p.screenshot({ path: `${dir}/${vp}-${nom}.png`, fullPage: false }); }
@@ -60,7 +85,7 @@ const filtro = process.argv.slice(2);
     await p.click('[data-paso="2"]'); await p.waitForTimeout(300); await p.screenshot({ path: `${dir}/cel-dialogo.png`, fullPage: true });
     await p.click('[data-paso="4"]'); await p.waitForTimeout(300); await p.screenshot({ path: `${dir}/cel-ejercicios.png` });
   }
-  console.log(`${n} lecciones probadas, ${fallos} fallas.`);
+  console.log(`${n} formularios probados (lecciones y prácticas), ${fallos} fallas.`);
   await b.close();
   process.exit(fallos ? 1 : 0);
 })();

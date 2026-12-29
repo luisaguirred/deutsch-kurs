@@ -9,6 +9,7 @@
   const pad = n => String(n).padStart(2, '0');
   const r2 = x => Math.round(x * 100) / 100;
   const fmt = x => (Math.round(x * 10) / 10).toLocaleString('es-MX', { maximumFractionDigits: 1 });
+  const horas = min => { const h = min / 60; return h < 10 ? fmt(h) : String(Math.round(h)); };
   const hoyDia = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 60000) / 86400000);
   const cache = {};
   async function json(url) {
@@ -72,8 +73,34 @@
     const ls = todas(); const i = ls.findIndex(x => x.level === level && x.n === n);
     return i >= 0 && i < ls.length - 1 ? ls[i + 1] : null;
   }
-  const urlLec = x => `#/leccion/${x.level}/${x.n}`;
-  const nombreLec = x => x.test ? `${x.level} · Abschlusstest` : `${x.level} · Lektion ${x.n}`;
+  const urlLec = x => x.practice ? `#/practica/${x.level}/${x.n}/${x.p}` : `#/leccion/${x.level}/${x.n}`;
+  const nombreLec = x => x.practice ? `${x.level} · Lektion ${x.n} · Práctica ${x.p}` : x.test ? `${x.level} · Abschlusstest` : `${x.level} · Lektion ${x.n}`;
+  // Prácticas de una lección como «info» de formulario
+  const practicasDe = (level, x) => (x.forms || []).map(f => ({ ...f, level, n: x.n, practice: true, test: false }));
+  // Video visto: se guarda como un registro más del avance (A1-05-V) para que se sincronice igual
+  const vidKey = x => `${x.key}-V`;
+  const videoVisto = x => !!x.video && (rec(vidKey(x))?.best || 0) >= 100;
+  function marcarVideo(x) {
+    if (videoVisto(x)) return;
+    const ahora = Date.now();
+    A.estado.lessons[vidKey(x)] = { best: 100, n: 1, h: [{ s: 100, at: ahora }], t: ahora }; A.guardar();
+  }
+  // Horas de estudio hechas: lecciones y prácticas aprobadas, videos vistos
+  function minutosLec(level, x) {
+    let m = aprobada({ ...x, level }) ? x.min || 0 : 0;
+    if (videoVisto(x)) m += x.video.min;
+    for (const f of practicasDe(level, x)) if (aprobada(f)) m += f.min;
+    return m;
+  }
+  const minutosNivel = l => l.lessons.reduce((t, x) => t + minutosLec(l.id, x), 0);
+  // Lo que sigue después de un formulario: la siguiente práctica de la misma lección, si no la siguiente lección
+  function siguienteDe(info) {
+    const l = nivel(info.level), x = l && l.lessons.find(y => y.n === info.n);
+    const ps = x ? practicasDe(info.level, x) : [];
+    if (!info.practice && ps.length) return ps[0];
+    if (info.practice) { const i = ps.findIndex(f => f.key === info.key); if (i >= 0 && i < ps.length - 1) return ps[i + 1]; }
+    return siguiente(info.level, info.n);
+  }
 
   // ───────────────────────── componentes
   function audioHtml(src) {
@@ -88,7 +115,8 @@
     const hechas = ls.filter(aprobada).length;
     const conNota = ls.filter(x => rec(x.key));
     const prom = conNota.length ? conNota.reduce((t, x) => t + rec(x.key).best, 0) / conNota.length : 0;
-    const intentos = conNota.reduce((t, x) => t + (rec(x.key).n || 0), 0);
+    const minTot = curso.levels.reduce((t, l) => t + minutosNivel(l), 0);
+    const semana = semanaPlan();
     // Continuar: la última que abrió si no la ha aprobado; si no, la primera sin aprobar
     let cont = null;
     const ult = A.estado.meta.last;
@@ -97,7 +125,7 @@
     const cartas = cuentaTarjetas();
     app.innerHTML = `
       <div class="saludo"><h1>Hallo! Willkommen zurück.</h1>
-        <p class="suave">Tu curso de alemán de A1 a C2: vocabulario, diálogos, gramática, lectura y comprensión auditiva.</p></div>
+        <p class="suave">Tu curso de alemán de A1 a C2, con la meta de llegar a B2–C1 en 2027: lecciones, un video corto por tema, prácticas con la explicación de cada error y las horas de estudio del Marco Común Europeo.</p></div>
       ${cont ? `<div class="tarjeta continuar">
         <div><div class="etiqueta">${borrador(cont.key) ? 'Continuar donde te quedaste' : rec(cont.key) ? 'Repasar y volver a intentar' : 'Siguiente lección'}</div>
           <h2>${esc(nombreLec(cont))}: ${esc(cont.title)}</h2>
@@ -107,9 +135,13 @@
       <div class="tarjeta resumen-num">
         <div><b>${hechas}<span class="suave peq"> / ${ls.length}</span></b><span class="suave peq">lecciones aprobadas</span></div>
         <div><b>${conNota.length ? fmt(prom) + ' %' : '—'}</b><span class="suave peq">promedio de tu mejor intento</span></div>
-        <div><b>${intentos}</b><span class="suave peq">intentos en total</span></div>
+        <div><b>${horas(minTot)}<span class="suave peq"> h</span></b><span class="suave peq"><a href="#/horas">horas de estudio hechas</a></span></div>
         <div><b>${cartas.hoy}</b><span class="suave peq"><a href="#/tarjetas">tarjetas para hoy</a></span></div>
       </div>
+      ${semana ? `<a class="tarjeta continuar plan-mini" href="#/plan" style="text-decoration:none;color:inherit">
+        <div><div class="etiqueta">Plan 2027 · semana ${semana.n} de ${semana.total}</div>
+          <h2>${semana.antes ? 'El plan empieza el ' + semana.inicio : `Esta semana: ${horas(semana.hecho)} de ${horas(semana.meta)} h`}</h2>
+          <div class="suave peq">${esc(semana.resumen)}</div></div><span class="btn">Ver el plan</span></a>` : ''}
       <h2>Niveles</h2>
       <div class="niveles">${curso.levels.map(l => {
         const ok = l.lessons.filter(x => aprobada({ ...x, level: l.id })).length;
@@ -118,10 +150,11 @@
         return `<a class="tarjeta nivel" href="#/nivel/${l.id}">
           <div class="cab"><span class="cod">${l.id}</span><span class="nom">${esc(l.name)}</span></div>
           ${barra(ok / l.lessons.length * 100, ok === l.lessons.length)}
-          <div class="suave peq">${ok} de ${l.lessons.length} aprobadas${vistas.length ? ` · promedio ${fmt(p)} %` : ''}</div></a>`;
+          <div class="suave peq">${ok} de ${l.lessons.length} lecciones aprobadas${vistas.length ? ` · promedio ${fmt(p)} %` : ''}</div>
+          ${l.targetH ? `<div class="suave peq">${horas(minutosNivel(l))} de ~${l.targetH} h de estudio${l.lessons.some(x => x.forms && x.forms.length) ? '' : ' · prácticas en preparación'}</div>` : ''}</a>`;
       }).join('')}</div>
       ${A.conectado ? '' : `<div class="tarjeta"><p><b>Tu avance solo está en este dispositivo.</b> Para seguir en el celular o en otra computadora, conecta tu cuenta de GitHub en <a href="#/ajustes">Ajustes</a> (gratis, tarda un minuto).</p></div>`}
-      <p class="suave peq">Aprobar: 80 % en cada lección y 60 % en el examen final de cada nivel. Puedes repetir todo las veces que quieras.</p>`;
+      <p class="suave peq">Aprobar: 80 % en cada lección, 70 % en cada práctica y 60 % en el examen final de cada nivel. Puedes repetir todo las veces que quieras. <a href="#/horas">Cómo se cuentan las horas</a>.</p>`;
   }
 
   function vistaNivel(id) {
@@ -130,21 +163,29 @@
     app.innerHTML = `
       <div class="miga"><a href="#/">Inicio</a> › ${l.id}</div>
       <div class="entre"><h1>${l.id} · ${esc(l.name)}</h1><a class="btn chico" href="#/gramatica/${l.id}">Gramática de ${l.id}</a></div>
+      ${l.targetH ? `<div class="tarjeta"><div class="entre"><b>${horas(minutosNivel(l))} de ~${l.targetH} h de estudio</b><span class="suave peq">Material del nivel: unas ${horas(l.min)} h · <a href="#/horas">cómo se cuentan</a></span></div>${barra(minutosNivel(l) / (l.targetH * 60) * 100, minutosNivel(l) >= l.targetH * 60 * .99)}
+        <p class="suave peq" style="margin:8px 0 0">Orden sugerido en cada lección: video, lección y después sus prácticas.</p></div>` : ''}
       <div class="tarjeta"><ul class="lecciones">${l.lessons.map(x0 => {
         const x = { ...x0, level: l.id }, r = rec(x.key), b = borrador(x.key);
         const cls = !r ? '' : r.best >= x.pass ? 'ok' : 'medio';
+        const ps = practicasDe(l.id, x);
+        const extras = x.video || ps.length ? `<div class="extras">${x.video ? `<a class="chip${videoVisto(x) ? ' bien' : ''}" href="#/video/${l.id}/${x.n}">Video · ${Math.max(1, Math.round(x.video.seg / 60))} min${videoVisto(x) ? ' · visto' : ''}</a>` : ''}${ps.map(f => {
+          const rf = rec(f.key), bf = borrador(f.key);
+          return `<a class="chip${rf ? (rf.best >= f.pass ? ' bien' : ' medio') : ''}" href="${urlLec(f)}" title="${esc(f.title)}">Práctica ${f.p}${rf ? ' · ' + fmt(rf.best) + ' %' : bf ? ' · en curso' : ''}</a>`;
+        }).join('')}</div>` : '';
         return `<li><a href="${urlLec(x)}">
           <span class="num ${cls}">${x.test ? 'T' : x.n}</span>
           <span><span class="ti">${esc(x.test ? 'Abschlusstest' : x.title)}</span>
             <span class="sub">${x.test ? `Examen final del nivel · aprueba con ${x.pass} %` : esc(x.gram.slice(0, 2).join(' · '))}${b ? ' · <span class="chip">en curso</span>' : ''}</span></span>
           <span class="nota">${r ? `${fmt(r.best)} %<small>${r.n} ${r.n === 1 ? 'intento' : 'intentos'}</small>` : '<small>sin empezar</small>'}</span>
-        </a></li>`;
+        </a>${extras}</li>`;
       }).join('')}</ul></div>`;
   }
 
   function vista404() { app.innerHTML = `<div class="tarjeta"><h2>No encontré esa página</h2><p><a href="#/">Volver al inicio</a></p></div>`; }
 
   // ───────────────────────── lección (formulario)
+  const corto = s => s.short || CORTO[s.kind];
   const CORTO = { intro: 'Inicio', vocab: 'Wortschatz', dialog: 'Dialog', gram: 'Grammatik', ueb: 'Übungen', lesen: 'Lesen', hoer: 'Hören', schreiben: 'Schreiben' };
   let lec = null; // {info, L, d (respuestas), modo, sec}
 
@@ -176,15 +217,17 @@
     return { total: r2(tot), porSec };
   }
 
-  async function vistaLeccion(level, n) {
+  async function vistaLeccion(level, n, p) {
     const l = nivel(level); const info0 = l && l.lessons.find(x => x.n === Number(n));
     if (!info0) return vista404();
-    const info = { ...info0, level };
-    app.innerHTML = '<p class="cargando">Cargando la lección…</p>';
+    let info = { ...info0, level };
+    if (p != null) { info = practicasDe(level, info0).find(f => f.p === Number(p)); if (!info) return vista404(); }
+    const hash = location.hash;
+    app.innerHTML = `<p class="cargando">Cargando la ${info.practice ? 'práctica' : 'lección'}…</p>`;
     let L;
-    try { L = await json(`data/${level.toLowerCase()}/L${pad(info.n)}.json`); }
-    catch (e) { app.innerHTML = `<div class="tarjeta"><h2>No se pudo abrir la lección</h2><p>Revisa tu conexión. Las lecciones que ya abriste funcionan sin internet.</p></div>`; return; }
-    if (location.hash !== `#/leccion/${level}/${n}`) return; // cambió de página mientras cargaba
+    try { L = await json(`data/${level.toLowerCase()}/${info.practice ? info.key : 'L' + pad(info.n)}.json`); }
+    catch (e) { app.innerHTML = `<div class="tarjeta"><h2>No se pudo abrir</h2><p>Revisa tu conexión. Lo que ya abriste funciona sin internet.</p></div>`; return; }
+    if (location.hash !== hash) return; // cambió de página mientras cargaba
     A.estado.meta.last = { key: info.key, t: Date.now() }; A.guardar();
     const b = borrador(info.key), r = rec(info.key);
     if (b) lec = { info, L, d: b, modo: 'responder', sec: Math.min(b.sec || 0, L.sections.length - 1) };
@@ -205,13 +248,13 @@
     const pasos = L.sections.map((s, i) => {
       const qs = s.questions.filter(q => q.points > 0);
       const c = qs.filter(q => contestada(q, lec.d.a[q.id])).length;
-      return `<button type="button" data-paso="${i}" class="${modo !== 'resultado' && i === lec.sec ? 'activo' : ''}${qs.length && c === qs.length && modo === 'responder' ? ' completa' : ''}">${i + 1}. ${CORTO[s.kind]}${qs.length && modo === 'responder' ? `<span class="cuenta">${c}/${qs.length}</span>` : ''}</button>`;
+      return `<button type="button" data-paso="${i}" class="${modo !== 'resultado' && i === lec.sec ? 'activo' : ''}${qs.length && c === qs.length && modo === 'responder' ? ' completa' : ''}">${i + 1}. ${corto(s)}${qs.length && modo === 'responder' ? `<span class="cuenta">${c}/${qs.length}</span>` : ''}</button>`;
     }).join('') + (r && r.ult && modo !== 'responder' ? `<button type="button" data-paso="res" class="${modo === 'resultado' ? 'activo' : ''}">Resultado</button>` : '');
     let cuerpo;
     if (modo === 'resultado') cuerpo = htmlResultado();
     else cuerpo = htmlSeccion(L.sections[lec.sec]) + htmlNav();
     app.innerHTML = `
-      <div class="miga"><a href="#/">Inicio</a> › <a href="#/nivel/${info.level}">${info.level}</a> › ${info.test ? 'Abschlusstest' : 'Lektion ' + info.n}</div>
+      <div class="miga"><a href="#/">Inicio</a> › <a href="#/nivel/${info.level}">${info.level}</a> › ${info.practice ? `<a href="#/leccion/${info.level}/${info.n}">Lektion ${info.n}</a> › Práctica ${info.p}` : info.test ? 'Abschlusstest' : 'Lektion ' + info.n}</div>
       <div class="lec-cab entre"><div><h1>${esc(info.test ? `Abschlusstest ${info.level}` : info.title)}</h1>
         <div class="suave peq">${esc(nombreLec(info))}${r ? ` · mejor: <b>${fmt(r.best)} %</b> · ${r.n} ${r.n === 1 ? 'intento' : 'intentos'}` : ''}${modo === 'revision' ? ' · <span class="chip">Revisando tu último intento</span>' : ''}</div></div>
         ${modo !== 'responder' ? `<button type="button" class="btn chico" data-acc="reintentar">Intentar de nuevo</button>` : ''}</div>
@@ -225,7 +268,8 @@
     let h = `<section class="tarjeta seccion-cab"><h2>${esc(s.title)}</h2>`;
     if (s.kind === 'intro') {
       h += (s.story ? `<div class="historia">${s.story}</div>` : '') +
-        `<p><b>${lec.info.test ? 'Partes del examen' : 'En esta lección aprenderás a:'}</b></p><ul class="objetivos">${s.goals.map(g => `<li>${g}</li>`).join('')}</ul>` +
+        (lec.info.video && !lec.info.practice ? `<div class="video-lec"><p><b>Video del tema</b> <span class="suave peq">(${Math.max(1, Math.round(lec.info.video.seg / 60))} min, míralo antes de la lección)</span></p>${videoHtml(lec.info)}</div>` : '') +
+        `<p><b>${s.goalsTitle || (lec.info.test ? 'Partes del examen' : 'En esta lección aprenderás a:')}</b></p><ul class="objetivos">${s.goals.map(g => `<li>${g}</li>`).join('')}</ul>` +
         (s.note ? `<p class="suave peq">${s.note}</p>` : '') +
         `<p class="suave peq">Las secciones están arriba: puedes moverte entre ellas cuando quieras. Tus respuestas se guardan solas.</p>`;
     } else if (s.kind === 'vocab') {
@@ -244,12 +288,13 @@
     } else if (s.kind === 'lesen') {
       h += `<p>${s.intro}</p><div class="lectura${s.compact ? ' compacto' : ''}">${s.paras.map(p => p === '' ? '<br>' : `<p>${p}</p>`).join('')}</div>`;
     } else if (s.kind === 'hoer') {
-      h += `<p>${s.intro}</p>${audioHtml(s.audio)}
+      h += `<p>${s.intro}</p>${s.audio ? audioHtml(s.audio) : '<p class="suave peq">El audio de esta práctica todavía no está listo: lee la transcripción.</p>'}
         <details class="transcripcion"${rev ? ' open' : ''}><summary>${rev ? 'Transcripción' : 'Ver la transcripción (mejor después de contestar)'}</summary>
         <div class="dialogo">${s.transcript.map(x => `<div class="linea"><span class="quien">${esc(x.s)}:</span>${esc(x.t)}</div>`).join('')}</div></details>`;
     } else if (s.kind === 'schreiben') {
-      h += `<p>${s.intro}</p><p class="suave peq">Esta parte no se califica: escribe con calma y revisa tu texto con la gramática del nivel.</p>`;
+      h += `${s.intro ? `<p>${s.intro}</p>` : ''}<p class="suave peq">${s.nota || 'Esta parte no se califica: escribe con calma y revisa tu texto con la gramática del nivel.'}</p>`;
     }
+    if (s.html) h += s.html;
     h += '</section>';
     h += s.questions.map((q, i) => htmlPregunta(q, i)).join('');
     return h;
@@ -296,6 +341,7 @@
       retro = fr === 1 ? `<div class="retro bien">Correcto · ${String(g)} de ${String(q.points)}</div>`
         : fr === 0 ? `<div class="retro mal">${contestada(q, a) ? 'Incorrecto' : 'Sin contestar'} · 0 de ${String(q.points)}</div>`
           : `<div class="retro medio">Parcialmente correcto · ${String(g)} de ${String(q.points)}</div>`;
+      if (fr < 1 && q.exp) retro += `<div class="explica"><b>¿Por qué?</b> ${q.exp}</div>`;
     }
     const clsRev = rev && fr != null ? ` revisada ${fr === 1 ? 'bien' : fr === 0 ? 'mal' : 'medio'}` : '';
     return `<div class="preg${clsRev}" id="p-${q.id}"><div class="enun"><span class="t">${q.label}</span><span class="pts">${ptsTxt}</span></div>
@@ -304,9 +350,9 @@
 
   function htmlNav() {
     const { L, modo } = lec, i = lec.sec, ult = i === L.sections.length - 1;
-    const ant = i > 0 ? `<button type="button" class="btn" data-ir="${i - 1}">← ${esc(CORTO[L.sections[i - 1].kind])}</button>` : '<span></span>';
+    const ant = i > 0 ? `<button type="button" class="btn" data-ir="${i - 1}">← ${esc(corto(L.sections[i - 1]))}</button>` : '<span></span>';
     let sig;
-    if (!ult) sig = `<button type="button" class="btn prim" data-ir="${i + 1}">${esc(CORTO[L.sections[i + 1].kind])} →</button>`;
+    if (!ult) sig = `<button type="button" class="btn prim" data-ir="${i + 1}">${esc(corto(L.sections[i + 1]))} →</button>`;
     else if (modo === 'responder') sig = `<button type="button" class="btn prim" data-acc="enviar">Enviar respuestas</button>`;
     else sig = `<button type="button" class="btn prim" data-paso="res">Ver resultado</button>`;
     return `<div class="nav-sec">${ant}${sig}</div><div id="faltan"></div>`;
@@ -315,11 +361,11 @@
   function htmlResultado() {
     const { info, L } = lec, r = rec(info.key), u = r.ult;
     const p = puntaje(L, u.a), ok = u.s >= info.pass;
-    const sig = siguiente(info.level, info.n);
+    const sig = siguienteDe(info);
     return `<div class="tarjeta resultado">
         <div class="suave">Tu calificación</div>
         <div class="calif ${ok ? 'bien' : 'mal'}">${fmt(u.s)} %</div>
-        <p>${ok ? esc(L.completion) : `Te faltó para el ${info.pass} %. Repasa la gramática y las preguntas que fallaste, y vuelve a intentarlo.`}</p>
+        <p>${ok ? esc(L.completion) : `Te faltó para el ${info.pass} %. Revisa tus respuestas: cada error trae su explicación. Repasa la gramática y vuelve a intentarlo.`}</p>
         <div class="fila" style="justify-content:center">
           <button type="button" class="btn" data-acc="revisar">Revisar mis respuestas</button>
           <button type="button" class="btn${ok ? '' : ' prim'}" data-acc="reintentar">Intentar de nuevo</button>
@@ -354,6 +400,114 @@
     A.guardar();
     lec.modo = 'resultado';
     pintarLeccion();
+  }
+
+  // ───────────────────────── videos
+  function videoHtml(x) {
+    return `<video class="video" controls preload="metadata" playsinline data-vid="${esc(x.level)}/${x.n}" src="${esc(x.video.src)}"${x.video.poster ? ` poster="${esc(x.video.poster)}"` : ''}></video>`;
+  }
+  function vistaVideo(level, n) {
+    const l = nivel(level), x0 = l && l.lessons.find(y => y.n === Number(n));
+    if (!x0 || !x0.video) return vista404();
+    const x = { ...x0, level };
+    app.innerHTML = `
+      <div class="miga"><a href="#/">Inicio</a> › <a href="#/nivel/${level}">${level}</a> › Lektion ${x.n} › Video</div>
+      <div class="entre"><div><h1>${esc(x.title)}</h1><div class="suave peq">${level} · Lektion ${x.n} · video de ${Math.max(1, Math.round(x.video.seg / 60))} min${videoVisto(x) ? ' · <span class="chip bien">visto</span>' : ''}</div></div>
+        <a class="btn prim" href="${urlLec(x)}">Ir a la lección →</a></div>
+      <div class="tarjeta">${videoHtml(x)}
+        <p class="suave peq">Pausa el video y repite en voz alta cada ejemplo en alemán. Cuenta como visto cuando llegas al final${videoVisto(x) ? '' : ` o con el botón: <button type="button" class="btn chico" data-acc="visto" data-l="${level}" data-n="${x.n}">Marcar como visto</button>`}.</p></div>`;
+  }
+
+  // ───────────────────────── horas de estudio
+  function vistaHoras() {
+    const M = curso.model, ls = curso.levels.filter(l => l.targetH);
+    const sum = f => ls.reduce((t, l) => t + f(l), 0);
+    const lista = o => Object.entries(o).map(([k, v]) => `${v} (${k})`).join(', ');
+    app.innerHTML = `
+      <div class="miga"><a href="#/">Inicio</a> › Horas de estudio</div>
+      <h1>Horas de estudio</h1>
+      <p class="suave">El Marco Común Europeo (MCER) no fija horas, pero los institutos de idiomas (Goethe-Institut, Cambridge) calculan las <b>horas de aprendizaje guiado</b> que suele necesitar una persona: unas 100 para A1, 200 para A2, 400 para B1, 600 para B2 y 800 para C1, contadas desde cero. El curso tiene material para cubrir esas horas en cada nivel.</p>
+      <div class="tarjeta"><table class="desglose horas"><thead><tr><th>Nivel</th><th>Meta (este nivel)</th><th>Material del curso</th><th>Has hecho</th></tr></thead><tbody>
+        ${ls.map(l => `<tr><td><a href="#/nivel/${l.id}">${l.id}</a></td><td>~${l.targetH} h</td><td>${horas(l.min)} h${l.lessons.some(x => x.forms && x.forms.length) ? '' : ' <span class="suave peq">(prácticas en preparación)</span>'}</td><td>${horas(minutosNivel(l))} h</td></tr>`).join('')}
+        <tr><td><b>Total</b></td><td>~${sum(l => l.targetH)} h</td><td>${horas(sum(l => l.min))} h</td><td>${horas(sum(minutosNivel))} h</td></tr>
+      </tbody></table></div>
+      <div class="tarjeta"><h2>Cómo se calcula el tiempo de cada actividad</h2>
+        <ul>
+          <li><b>Lectura:</b> cada texto se lee dos veces, a ${lista(M.WPM)} palabras por minuto.</li>
+          <li><b>Audio:</b> cada audio se escucha tres veces (${M.SPEECH_WPM} palabras por minuto).</li>
+          <li><b>Preguntas:</b> ${M.ITEM_MIN.A1} minutos por pregunta en A1–A2 y ${M.ITEM_MIN.B1} en B1–C1, incluida la lectura de la explicación de tus errores (unir columnas cuenta doble).</li>
+          <li><b>Vocabulario:</b> 45 segundos por palabra nueva (leerla, escucharla y repetirla).</li>
+          <li><b>Escritura:</b> ${lista(M.WRITE_WPM)} palabras por minuto, más 15 minutos para planear y revisar.</li>
+          <li><b>Expresión oral:</b> ${M.SPEAK_MIN} minutos por tarea (prepararte, grabarte, escucharte y repetir).</li>
+          <li><b>Videos:</b> ${M.VIDEO_X} veces su duración (verlo, pausar y repetir los ejemplos).</li>
+        </ul>
+        <p class="suave peq">Una actividad cuenta en tus horas cuando la apruebas (80 % las lecciones, 70 % las prácticas) o, en los videos, cuando llegas al final. La escritura y la expresión oral no se califican solas: hazlas completas para aprender de verdad.</p></div>`;
+  }
+
+  // ───────────────────────── plan 2027 (52 semanas, de A1 a C1)
+  const INICIO_PLAN = new Date(2027, 0, 4); // lunes 4 de enero de 2027
+  const SEMANAS = 52;
+  let _plan = null;
+  function plan() {
+    if (_plan) return _plan;
+    const ls = curso.levels.filter(l => l.targetH), meta = ls.reduce((t, l) => t + l.targetH, 0);
+    const semanas = Array.from({ length: SEMANAS }, (_, i) => ({ n: i + 1, items: [], nivel: '' }));
+    let acum = 0;
+    for (const l of ls) {
+      const s0 = Math.round(acum / meta * SEMANAS), s1 = Math.max(s0 + 1, Math.round((acum + l.targetH) / meta * SEMANAS));
+      acum += l.targetH;
+      const items = [];
+      for (const x0 of l.lessons) {
+        const x = { ...x0, level: l.id };
+        if (x.video) items.push({ t: 'video', x, min: x.video.min, url: `#/video/${l.id}/${x.n}`, nom: `Video · Lektion ${x.n}` });
+        items.push({ t: 'lec', x, min: x.min || 90, url: urlLec(x), nom: x.test ? `Abschlusstest ${l.id}` : `Lektion ${x.n}: ${x.title}` });
+        for (const f of practicasDe(l.id, x)) items.push({ t: 'prac', x: f, min: f.min, url: urlLec(f), nom: `Práctica ${x.n}.${f.p}: ${f.title}` });
+      }
+      const tot = items.reduce((t, it) => t + it.min, 0) || 1;
+      let c = 0;
+      for (const it of items) {
+        const k = Math.min(s1 - 1, s0 + Math.floor((c + it.min / 2) / tot * (s1 - s0)));
+        semanas[k].items.push(it); c += it.min;
+      }
+      for (let k = s0; k < s1; k++) { semanas[k].nivel = l.id; semanas[k].metaH = l.targetH / (s1 - s0); }
+    }
+    return (_plan = semanas);
+  }
+  const hechoItem = it => it.t === 'video' ? videoVisto(it.x) : aprobada(it.x);
+  const fechaCorta = d => d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+  const lunes = n => new Date(INICIO_PLAN.getTime() + (n - 1) * 7 * 86400000);
+  function semanaActual() {
+    const d = Math.floor((Date.now() - INICIO_PLAN.getTime()) / (7 * 86400000));
+    return { antes: d < 0, n: Math.max(1, Math.min(SEMANAS, d + 1)) };
+  }
+  function semanaPlan() {
+    if (!curso.levels.some(l => l.targetH)) return null;
+    const { antes, n } = semanaActual(), w = plan()[n - 1];
+    const pend = w.items.filter(it => !hechoItem(it));
+    return { n, total: SEMANAS, antes, inicio: fechaCorta(INICIO_PLAN) + ' de 2027',
+      hecho: w.items.filter(hechoItem).reduce((t, it) => t + it.min, 0), meta: w.items.reduce((t, it) => t + it.min, 0),
+      resumen: antes ? 'Mientras tanto puedes adelantar la semana 1.' : pend.length ? 'Pendiente: ' + pend.slice(0, 3).map(it => it.nom).join(' · ') + (pend.length > 3 ? ` y ${pend.length - 3} más` : '') : 'Semana completa. Puedes adelantar la siguiente.' };
+  }
+  function vistaPlan() {
+    const P = plan(), act = semanaActual();
+    const totMin = P.reduce((t, w) => t + w.items.reduce((a, it) => a + it.min, 0), 0);
+    const meta = curso.levels.filter(l => l.targetH).reduce((t, l) => t + l.targetH, 0);
+    app.innerHTML = `
+      <div class="miga"><a href="#/">Inicio</a> › Plan 2027</div>
+      <h1>Plan 2027: de A1 a B2–C1</h1>
+      <p class="suave">${SEMANAS} semanas desde el ${fechaCorta(INICIO_PLAN)} de 2027, unas ${fmt(meta / SEMANAS)} h por semana (unas 2 h diarias) para llegar a las ~${meta} h que pide C1. Cada nivel ocupa las semanas que corresponden a sus horas. Si vas adelantado, sigue con la semana siguiente; si te atrasas, no saltes: el orden importa.</p>
+      ${totMin < meta * 60 * .95 ? `<div class="tarjeta"><p class="suave peq" style="margin:0">Por ahora el curso tiene ${horas(totMin)} h de material; las prácticas y los videos de A2 a C1 se irán agregando nivel por nivel, y las semanas se llenarán solas.</p></div>` : ''}
+      ${P.map(w => {
+        const hechos = w.items.filter(hechoItem).length, min = w.items.reduce((t, it) => t + it.min, 0);
+        const esta = !act.antes && w.n === act.n;
+        return `<div class="tarjeta semana${esta ? ' actual' : ''}" id="sem-${w.n}">
+          <div class="entre"><h2 style="margin:0">Semana ${w.n} <span class="chip">${w.nivel}</span>${esta ? ' <span class="chip bien">esta semana</span>' : ''}</h2>
+            <span class="suave peq">${fechaCorta(lunes(w.n))} – ${fechaCorta(new Date(lunes(w.n).getTime() + 6 * 86400000))} · ${w.items.length ? `${hechos} de ${w.items.length} · ${horas(min)} h` : 'repaso libre'}</span></div>
+          ${w.items.length ? `<ul class="plan-items">${w.items.map(it => `<li class="${hechoItem(it) ? 'hecho' : ''}"><a href="${it.url}">${esc(it.nom)}</a> <span class="suave peq">${Math.round(it.min)} min</span></li>`).join('')}</ul>`
+            : `<p class="suave peq" style="margin:6px 0 0">Material en preparación. Repasa con las <a href="#/tarjetas">tarjetas</a> y la <a href="#/gramatica/${w.nivel}">gramática de ${w.nivel}</a>.</p>`}
+        </div>`;
+      }).join('')}`;
+    if (!act.antes) setTimeout(() => document.getElementById('sem-' + act.n)?.scrollIntoView({ block: 'start' }), 0);
   }
 
   // ───────────────────────── gramática
@@ -532,7 +686,7 @@
         <p class="suave peq">Borra calificaciones, respuestas guardadas y tarjetas de este dispositivo${A.conectado ? '. Si estás conectado a GitHub, primero desconéctalo o el avance volverá en la siguiente sincronización' : ''}.</p>
         <div class="fila"><button type="button" class="btn peligro" data-acc="borrar">Borrar todo mi avance</button><span id="confirma-borrar"></span></div>
       </div>
-      <p class="suave peq" id="version">Deutsch A1–C2 · 78 lecciones · 222 audios.</p>`;
+      <p class="suave peq" id="version">Deutsch A1–C2 · ${todas().length} lecciones · ${curso.levels.reduce((t, l) => t + l.lessons.reduce((a, x) => a + (x.forms ? x.forms.length : 0), 0), 0)} prácticas · ${curso.levels.reduce((t, l) => t + l.audio.length, 0)} audios.</p>`;
     if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('version');
   }
   async function bajarNivel(id, boton) {
@@ -573,6 +727,7 @@
     }
     if (t.dataset.bajar) { bajarNivel(t.dataset.bajar, t); return; }
     const acc = t.dataset.acc;
+    if (acc === 'visto') { const l = nivel(t.dataset.l), x = l && l.lessons.find(y => y.n === Number(t.dataset.n)); if (x) { marcarVideo({ ...x, level: l.id }); aviso('Video marcado como visto.'); router(); } return; }
     if (acc === 'enviar') enviar(false);
     else if (acc === 'enviar-ya') enviar(true);
     else if (acc === 'ir-falta') { lec.sec = Number(t.dataset.sec); guardarBorrador(); pintarLeccion(false); document.getElementById('p-' + t.dataset.q)?.scrollIntoView({ block: 'center' }); }
@@ -649,8 +804,14 @@
       b.classList.toggle('completa', c === qs.length);
     });
   }
-  // Un solo audio a la vez
-  document.addEventListener('play', e => { document.querySelectorAll('audio').forEach(a => { if (a !== e.target) a.pause(); }); }, true);
+  // Un solo audio o video a la vez
+  document.addEventListener('play', e => { document.querySelectorAll('audio,video').forEach(a => { if (a !== e.target) a.pause(); }); }, true);
+  // El video cuenta como visto al llegar al final
+  document.addEventListener('ended', e => {
+    const v = e.target; if (!v.dataset || !v.dataset.vid) return;
+    const [lv, n] = v.dataset.vid.split('/'), l = nivel(lv), x = l && l.lessons.find(y => y.n === Number(n));
+    if (x && !videoVisto({ ...x, level: lv })) { marcarVideo({ ...x, level: lv }); aviso('Video visto: cuenta en tus horas de estudio.'); }
+  }, true);
 
   // Palabras con significado (glosas)
   const globo = document.getElementById('globo');
@@ -678,7 +839,7 @@
   botonSync.addEventListener('click', () => { if (A.sync.fase === 'error') location.hash = '#/ajustes'; else A.sincronizar(); });
   document.addEventListener('avance-remoto', () => {
     const h = location.hash;
-    if (h === '' || h === '#/' || h.startsWith('#/nivel/')) router();
+    if (h === '' || h === '#/' || h.startsWith('#/nivel/') || h === '#/plan' || h === '#/horas') router();
     else if (h === '#/tarjetas' && sesion && !sesion.hechas) { armarSesion(); pintarTarjetas(); }
   });
 
@@ -688,17 +849,21 @@
     const h = location.hash.replace(/^#\/?/, '');
     const p = h.split('/').filter(Boolean).map(decodeURIComponent);
     document.querySelectorAll('.menu a').forEach(a => a.classList.toggle('activo',
-      a.dataset.ruta === (p[0] === 'gramatica' ? 'gramatica' : p[0] === 'tarjetas' ? 'tarjetas' : p[0] === 'ajustes' ? 'ajustes' : !p[0] || p[0] === 'nivel' || p[0] === 'leccion' ? 'inicio' : '')));
-    if (p[0] !== 'leccion') lec = null;
+      a.dataset.ruta === (p[0] === 'gramatica' ? 'gramatica' : p[0] === 'tarjetas' ? 'tarjetas' : p[0] === 'ajustes' ? 'ajustes' : p[0] === 'plan' ? 'plan' : !p[0] || ['nivel', 'leccion', 'practica', 'video', 'horas'].includes(p[0]) ? 'inicio' : '')));
+    if (p[0] !== 'leccion' && p[0] !== 'practica') lec = null;
     if (p[0] !== 'tarjetas') sesion = null;
     if (!p[0]) vistaInicio();
     else if (p[0] === 'nivel') vistaNivel(p[1]);
     else if (p[0] === 'leccion') await vistaLeccion(p[1], p[2]);
+    else if (p[0] === 'practica') await vistaLeccion(p[1], p[2], p[3]);
+    else if (p[0] === 'video') vistaVideo(p[1], p[2]);
+    else if (p[0] === 'horas') vistaHoras();
+    else if (p[0] === 'plan') vistaPlan();
     else if (p[0] === 'gramatica') p[2] ? await vistaGramatica(p[1], p[2]) : vistaGramaticaIndice(p[1]);
     else if (p[0] === 'tarjetas') await vistaTarjetas();
     else if (p[0] === 'ajustes') await vistaAjustes();
     else vista404();
-    if (!p[0] || p[0] === 'nivel' || p[0] === 'ajustes' || (p[0] === 'gramatica' && !p[2])) window.scrollTo({ top: 0 });
+    if (!p[0] || p[0] === 'nivel' || p[0] === 'ajustes' || p[0] === 'horas' || p[0] === 'video' || (p[0] === 'gramatica' && !p[2])) window.scrollTo({ top: 0 });
   }
   window.addEventListener('hashchange', router);
 

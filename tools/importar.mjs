@@ -17,7 +17,17 @@ const FUENTES = ['h', 'l1', 'l2', 'l3', 'l4', 'a2-1', 'a2-2', 'a2-3', 'b1-1', 'b
   'b2-1', 'b2-2', 'b2-3', 'c1-1', 'c1-2', 'c1-3', 'c2-1', 'c2-2', 'c2-3'];
 fs.mkdirSync(path.join(RAIZ, 'fuente'), { recursive: true });
 for (const f of FUENTES) fs.copyFileSync(path.join(SRC, f + '.js'), path.join(RAIZ, 'fuente', f + '.js'));
-console.log('Fuentes copiadas:', FUENTES.length);
+// Modelo de horas, explicaciones de cada reactivo y prácticas (plan B2–C1 2027)
+let extra = 0;
+for (const f of ['course.js', 'ph.js']) { fs.copyFileSync(path.join(SRC, f), path.join(RAIZ, 'fuente', f)); extra++; }
+for (const dir of ['explain', 'practice']) {
+  fs.rmSync(path.join(RAIZ, 'fuente', dir), { recursive: true, force: true });
+  fs.mkdirSync(path.join(RAIZ, 'fuente', dir), { recursive: true });
+  if (fs.existsSync(path.join(SRC, dir))) for (const f of fs.readdirSync(path.join(SRC, dir)).filter(f => f.endsWith('.js'))) {
+    fs.copyFileSync(path.join(SRC, dir, f), path.join(RAIZ, 'fuente', dir, f)); extra++;
+  }
+}
+console.log('Fuentes copiadas:', FUENTES.length + extra);
 
 const trabajos = [];
 for (const lv of ['a1', 'a2', 'b1', 'b2', 'c1', 'c2']) {
@@ -25,7 +35,7 @@ for (const lv of ['a1', 'a2', 'b1', 'b2', 'c1', 'c2']) {
   if (!fs.existsSync(dir)) continue;
   const out = path.join(RAIZ, 'docs', 'audio', lv);
   fs.mkdirSync(out, { recursive: true });
-  for (const f of fs.readdirSync(dir).filter(f => /^L\d\d-[a-z]+\.mp3$/.test(f))) {
+  for (const f of fs.readdirSync(dir).filter(f => /^(L\d\d-[a-z]+|[ABC][12]-\d\d-P\d(-\d)?)\.mp3$/.test(f))) {
     const s = path.join(dir, f), d = path.join(out, f);
     if (fs.existsSync(d) && fs.statSync(d).mtimeMs >= fs.statSync(s).mtimeMs) continue;
     trabajos.push([s, d]);
@@ -41,4 +51,17 @@ let i = 0, hechos = 0;
 await Promise.all(Array.from({ length: Math.max(2, os.cpus().length) }, async () => {
   while (i < trabajos.length) { await convertir(trabajos[i++]); if (++hechos % 20 === 0) console.log(hechos, '/', trabajos.length); }
 }));
+// Videos por lección (contenido/Cursos/Deutsch/video/<nivel>/A1-01.mp4): se copian tal cual
+let nv = 0;
+for (const lv of ['a1', 'a2', 'b1', 'b2', 'c1']) {
+  const dir = path.join(SRC, 'video', lv);
+  if (!fs.existsSync(dir)) continue;
+  const out = path.join(RAIZ, 'docs', 'video', lv); fs.mkdirSync(out, { recursive: true });
+  for (const f of fs.readdirSync(dir).filter(f => /^[ABC][12]-\d\d\.(mp4|jpg)$/.test(f))) {
+    const s = path.join(dir, f), d = path.join(out, f);
+    if (fs.existsSync(d) && fs.statSync(d).mtimeMs >= fs.statSync(s).mtimeMs) continue;
+    fs.copyFileSync(s, d); nv++;
+  }
+}
+console.log('Videos copiados:', nv);
 console.log('Listo. Ahora: node tools/build.mjs');
