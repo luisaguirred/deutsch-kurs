@@ -14,6 +14,8 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys()
     .then(ks => Promise.all(ks.filter(k => k.startsWith('dk-sitio-') && k !== CACHE).map(k => caches.delete(k))))
+    // Audios guardados antes de que llevaran ?v=: se borran para que se descargue la versión actual
+    .then(() => caches.open(AUDIO)).then(c => c.keys().then(rs => Promise.all(rs.filter(r => !new URL(r.url).search).map(r => c.delete(r)))))
     .then(() => self.clients.claim()));
 });
 
@@ -36,8 +38,14 @@ async function rango(resp, range) {
   });
 }
 
+// Los audios se guardan con su ?v=<huella>; al guardar una versión nueva se borran las anteriores del mismo archivo.
+async function limpiarAudio(cache, href) {
+  const u = new URL(href);
+  for (const r of await cache.keys()) { const x = new URL(r.url); if (x.pathname === u.pathname && x.href !== u.href) await cache.delete(r); }
+}
+
 async function audio(e) {
-  const url = new URL(e.request.url); url.search = '';
+  const url = new URL(e.request.url);
   const cache = await caches.open(AUDIO);
   const guardado = await cache.match(url.href);
   if (guardado) {
@@ -45,7 +53,7 @@ async function audio(e) {
     return r ? rango(guardado, r) : guardado;
   }
   // Primera vez: se escucha desde internet y, en paralelo, se guarda el archivo completo
-  e.waitUntil(cache.add(url.href).catch(() => {}));
+  e.waitUntil(cache.add(url.href).then(() => limpiarAudio(cache, url.href)).catch(() => {}));
   return fetch(e.request);
 }
 

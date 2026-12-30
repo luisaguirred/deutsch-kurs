@@ -29,7 +29,7 @@ Idioma de la interfaz: español (México, punto decimal). No es para alumnos.
 El maestro quiere llegar a B2–C1 en 2027. Se agrega, **nivel por nivel** («termina todo A1 primero
 y luego todo A2 y así»), lo mismo que en el sitio english-everyday:
 - **Prácticas** por lección (`practice/<nivel>-lNN.js` en EduOffline; 4 por lección en A1, de
-  unas 1.7 h cada una): lectura, audio (Piper local), ejercicios, escritura y expresión oral. Se
+  unas 1.7 h cada una): lectura, audio (ElevenLabs; el maestro pidió cambiar Piper), ejercicios, escritura y expresión oral. Se
   aprueban con 70 %. Ruta `#/practica/A1/5/2`, datos `docs/data/a1/A1-05-P2.json`; su registro en el
   avance es uno más (`A1-05-P2`) en `dk-avance-v1`, así que el Gist no cambia.
 - **Explicación de cada reactivo** (lecciones y prácticas), visible al revisar si te equivocaste.
@@ -46,7 +46,7 @@ y luego todo A2 y así»), lo mismo que en el sitio english-everyday:
 
 ## Cómo se actualiza
     # en EduOffline (contenido/Cursos/Deutsch): audios de prácticas y videos, si cambiaron
-    node tools/practice_audio.js A1 > jobs.json && ~/.local/share/piper-tts/bin/python tools/piper_gen.py jobs.json
+    node tools/practice_audio_el.js A1   # escuchas de las prácticas con ElevenLabs (Piper se oía mal; 30-dic-2026)
     node tools/video.js A1      # guiones en video/a1.js → video/a1/A1-NN.mp4 (Kokoro + Piper + VAAPI)
     # aquí:
     node tools/importar.mjs     # copia fuentes (fuente/: lecciones, course.js, explain/, practice/),
@@ -58,3 +58,8 @@ y luego todo A2 y así»), lo mismo que en el sitio english-everyday:
     TOKEN=$(gh auth token) node tools/probar-sync.cjs   # prueba el Gist (crea uno y lo borra)
 `docs/data/` y `docs/sw.js` se regeneran completos: no editarlos a mano. La fuente de verdad
 del contenido es EduOffline; si se corrige una lección allá, reimportar.
+
+## Audios con versión
+Cada audio se publica como `audio/a1/X.mp3?v=<md5 de 8>` (lo pone build.mjs). El service worker guarda
+por dirección completa y borra la versión anterior del mismo archivo; al activarse borra los audios
+guardados sin `?v=`. Así, regenerar un audio llega a quien ya lo tenía guardado.

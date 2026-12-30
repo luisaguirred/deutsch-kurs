@@ -56,7 +56,7 @@ function scaleTo100(qs) {
 function leccion(LEVEL, L, audios) {
   const A1 = LEVEL === 'A1', adv = !A1 || L.n >= 9;
   const lv = LEVEL.toLowerCase(), k = s => `L${pad(L.n)}-${s}`;
-  const audio = s => audios.has(`${lv}/${k(s)}.mp3`) ? `audio/${lv}/${k(s)}.mp3` : null;
+  const audio = s => audios.has(`${lv}/${k(s)}.mp3`) ? aurl(`${lv}/${k(s)}.mp3`) : null;
   const sections = []; let qi = 0; const todas = [];
   const sec = (o, qs) => {
     o.questions = (qs || []).map(q => { const p = pregunta(q, 'q' + (++qi)); p.points = p.type === 'match' ? 2 : 1; todas.push(p); return p; });
@@ -110,7 +110,7 @@ function practica(P, audios) {
     if (x.kind === 'read') sec({ id, kind: 'lesen', short: PARTE.read, title: tit('read', x.title), intro: x.intro || '', paras: x.text.map(t => gloss(t)) }, x.q);
     else if (x.kind === 'listen') {
       const f = `${lv}/${P.key}${nl ? '-' + (nl + 1) : ''}.mp3`; nl++;
-      sec({ id, kind: 'hoer', short: PARTE.listen, title: tit('listen', x.title), intro: x.intro || '', audio: audios.has(f) ? 'audio/' + f : null,
+      sec({ id, kind: 'hoer', short: PARTE.listen, title: tit('listen', x.title), intro: x.intro || '', audio: audios.has(f) ? aurl(f) : null,
         transcript: x.lines.map(([s, t]) => ({ s, t: plain(t) })) }, x.q);
     } else if (x.kind === 'language') sec({ id, kind: 'ueb', short: PARTE.language, title: tit('language', x.title),
       intro: (x.note ? `<div class="gram">${gramHtml(x.note)}</div>` : '') + (x.intro || (es ? 'Elige la respuesta correcta. Si te equivocas, al revisar verás por qué.' : 'Wähle die richtige Antwort. Bei Fehlern siehst du beim Überprüfen eine Erklärung.')) }, x.q);
@@ -136,8 +136,12 @@ const faltan = [];
 const duracion = f => { try { return Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f]).toString()) || 0; } catch (e) { return 0; } };
 
 // ── Generar
-const audios = new Set();
-for (const lv of fs.readdirSync(path.join(DOCS, 'audio'))) for (const f of fs.readdirSync(path.join(DOCS, 'audio', lv))) audios.add(`${lv}/${f}`);
+// Cada audio lleva ?v=<huella de su contenido>: si el archivo cambia (p. ej. se regeneró la voz), cambia la
+// dirección y el service worker descarga el nuevo en vez de seguir sirviendo el que ya tenía guardado.
+const audios = new Map();
+for (const lv of fs.readdirSync(path.join(DOCS, 'audio'))) for (const f of fs.readdirSync(path.join(DOCS, 'audio', lv)))
+  audios.set(`${lv}/${f}`, crypto.createHash('md5').update(fs.readFileSync(path.join(DOCS, 'audio', lv, f))).digest('hex').slice(0, 8));
+function aurl(f) { return `audio/${f}?v=${audios.get(f)}`; }
 fs.rmSync(path.join(DOCS, 'data'), { recursive: true, force: true });
 const curso = { levels: [], model: C.MODEL }, vocab = [];
 let nPreg = 0, nPrac = 0;

@@ -620,7 +620,7 @@
   async function audiosGuardados() {
     if (!('caches' in window)) return new Set();
     const c = await caches.open('dk-audio');
-    return new Set((await c.keys()).map(r => new URL(r.url).pathname.replace(/^.*\/audio\//, 'audio/')));
+    return new Set((await c.keys()).map(r => { const u = new URL(r.url); return u.pathname.replace(/^.*\/audio\//, 'audio/') + u.search; }));
   }
   async function vistaAjustes() {
     const temaAct = localStorage.getItem('dk-tema') || 'auto';
@@ -697,7 +697,11 @@
     boton.disabled = true;
     let n = 0;
     for (const a of faltan) {
-      try { await c.add(a); } catch (e) { aviso('Se interrumpió la descarga. Revisa tu conexión.'); boton.disabled = false; boton.textContent = 'Reintentar'; return; }
+      try {
+        await c.add(a);
+        const p = new URL(a, location.href).pathname; // borra la versión anterior del mismo audio
+        for (const r of await c.keys()) { const u = new URL(r.url); if (u.pathname === p && !r.url.endsWith(a.slice(a.indexOf('?')))) await c.delete(r); }
+      } catch (e) { aviso('Se interrumpió la descarga. Revisa tu conexión.'); boton.disabled = false; boton.textContent = 'Reintentar'; return; }
       boton.textContent = `${++n} / ${faltan.length}`;
     }
     aviso(`Audios de ${id} guardados: ya puedes escucharlos sin internet.`);
