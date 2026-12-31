@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { construir as dicConstruir, buscar as dicBuscar } from './diccionario.mjs';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS = path.join(RAIZ, 'docs');
@@ -25,7 +26,13 @@ const NOMBRES = { A1: 'Principiante', A2: 'Básico', B1: 'Intermedio', B2: 'Inte
 const pad = n => String(n).padStart(2, '0');
 const escA = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 // {palabra|significado} → palabra que muestra su significado al tocarla
-const gloss = s => String(s).replace(/\{([^|}]*)\|([^}]*)\}/g, (_, a, b) => b.trim() ? `<span class="gl" tabindex="0" data-m="${escA(b.trim())}">${a}</span>` : a);
+// Las glosas también van al diccionario (con el nivel donde aparecen)
+let NIVEL_ACT = 'A1'; const GLOSAS = [];
+const gloss = s => String(s).replace(/\{([^|}]*)\|([^}]*)\}/g, (_, a, b) => {
+  if (!b.trim()) return a;
+  GLOSAS.push({ de: a.replace(/<[^>]+>/g, '').trim(), es: b.trim(), l: NIVEL_ACT });
+  return `<span class="gl" tabindex="0" data-m="${escA(b.trim())}">${a}</span>`;
+});
 const plain = s => String(s).replace(/\{([^|}]*)\|[^}]*\}/g, '$1').replace(/<[^>]+>/g, '');
 const colorArt = (s, pl) => s.replace(/\b(der|die|das)\b(?= [A-ZÄÖÜ])/g, a => `<span class="art-${pl && a === 'die' ? 'pl' : a}">${a}</span>`);
 // Los textos de gramática traen colores en línea de EduOffline: se cambian por clases (sirven en tema oscuro)
@@ -145,18 +152,22 @@ function aurl(f) { return `audio/${f}?v=${audios.get(f)}`; }
 fs.rmSync(path.join(DOCS, 'data'), { recursive: true, force: true });
 const curso = { levels: [], model: C.MODEL }, vocab = [];
 let nPreg = 0, nPrac = 0;
+const TEXTOS = {}; // textos en alemán por nivel, para medir cuántas palabras encuentra el diccionario
+const textos = (LEVEL, d) => d.sections.forEach(s => {
+  (s.lines || []).forEach(x => TEXTOS[LEVEL].push(x.t)); (s.paras || []).forEach(x => TEXTOS[LEVEL].push(x)); (s.transcript || []).forEach(x => TEXTOS[LEVEL].push(x.t));
+});
 for (const [LEVEL, files] of Object.entries(FILES)) {
-  const lv = LEVEL.toLowerCase();
+  const lv = LEVEL.toLowerCase(); NIVEL_ACT = LEVEL; TEXTOS[LEVEL] = [];
   fs.mkdirSync(path.join(DOCS, 'data', lv), { recursive: true });
   const lessons = files.flatMap(f => require(path.join(RAIZ, 'fuente', f + '.js'))).map(L => CON_EXP.get(`${LEVEL}-${pad(L.n)}`) || L);
   const nivel = { id: LEVEL, name: NOMBRES[LEVEL], targetH: C.TARGET_H[LEVEL] || 0, lessons: [], audio: [] };
   for (const L of lessons) {
-    const d = leccion(LEVEL, L, audios);
+    const d = leccion(LEVEL, L, audios); textos(LEVEL, d);
     fs.writeFileSync(path.join(DOCS, 'data', lv, `L${pad(L.n)}.json`), JSON.stringify(d));
     const preg = d.sections.reduce((t, s) => t + s.questions.filter(q => q.points > 0).length, 0); nPreg += preg;
     const forms = [];
     for (const P of PRACS.filter(p => p.level === LEVEL && p.s === L.n)) {
-      const dp = practica(P, audios);
+      const dp = practica(P, audios); textos(LEVEL, dp);
       fs.writeFileSync(path.join(DOCS, 'data', lv, `${P.key}.json`), JSON.stringify(dp));
       const q = dp.sections.reduce((t, s) => t + s.questions.filter(x => x.points > 0).length, 0); nPreg += q; nPrac++;
       dp.sections.forEach(s => s.audio && nivel.audio.push(s.audio));
@@ -177,6 +188,20 @@ for (const [LEVEL, files] of Object.entries(FILES)) {
   curso.levels.push(nivel);
 }
 fs.writeFileSync(path.join(DOCS, 'data', 'vocab.json'), JSON.stringify(vocab));
+
+// Diccionario: vocabulario + glosas + tools/dic/*.txt, con las formas conjugadas y declinadas
+const dic = dicConstruir({ vocab, glosas: GLOSAS, dir: path.join(RAIZ, 'tools', 'dic') });
+fs.writeFileSync(path.join(DOCS, 'data', 'dic.json'), JSON.stringify(dic));
+const faltanDic = {};
+for (const [LEVEL, ts] of Object.entries(TEXTOS)) {
+  let tot = 0, ok = 0; const f = new Map();
+  for (const t of ts) for (const w of String(t).replace(/<[^>]+>/g, ' ').match(/\p{L}+(?:-\p{L}+)*/gu) || []) {
+    tot++; if (dicBuscar(dic, w)) ok++; else f.set(w, (f.get(w) || 0) + 1);
+  }
+  faltanDic[LEVEL] = [...f].sort((a, b) => b[1] - a[1]);
+  console.log(`Diccionario ${LEVEL}: encuentra ${(100 * ok / Math.max(1, tot)).toFixed(1)} % de las palabras de los textos (${f.size} formas sin entrada)`);
+}
+fs.writeFileSync(path.join(RAIZ, 'tools', 'dic', 'faltan.json'), JSON.stringify(faltanDic, null, 0));
 
 // Service worker: guarda todo menos los audios (esos se guardan al escucharlos o al descargar un nivel)
 const shell = [];

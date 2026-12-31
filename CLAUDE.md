@@ -63,3 +63,18 @@ del contenido es EduOffline; si se corrige una lección allá, reimportar.
 Cada audio se publica como `audio/a1/X.mp3?v=<md5 de 8>` (lo pone build.mjs). El service worker guarda
 por dirección completa y borra la versión anterior del mismo archivo; al activarse borra los audios
 guardados sin `?v=`. Así, regenerar un audio llega a quien ya lo tenía guardado.
+
+## Diccionario (30-dic-2026)
+- `#/diccionario[/palabra]`: busca en alemán (también formas conjugadas/declinadas) o en español, con filtro por nivel.
+  En la computadora está en el menú; en el celular, como botón en la barra de arriba (la de abajo ya tiene 5).
+- En lecciones y prácticas, tocar cualquier palabra en alemán (diálogos, lecturas, transcripciones, enunciados,
+  gramática) abre un globo con su significado, su pronunciación y las frases del curso que la contienen; si la
+  frase está en ese mismo texto («Guten Tag», «es gibt») sale primero. En zonas mixtas (gramática, enunciados)
+  solo se abre si la palabra está en el diccionario.
+- Datos: `docs/data/dic.json` lo arma `tools/diccionario.mjs` desde el vocabulario, las glosas {palabra|significado}
+  y `tools/dic/*.txt` («lema = significado · formas irregulares»; sustantivos con plural «der Tag, -e»).
+  Genera las formas regulares, reconoce números con letra y palabras compuestas (Tomatensuppe = Tomate + Suppe).
+- `buscarPalabra` en `docs/js/app.js` repite la lógica de `buscar()` de `tools/diccionario.mjs`: cambiar las dos.
+- build.mjs imprime cuánto cubre por nivel y deja la lista de formas sin entrada en `tools/dic/faltan.json`
+  (no se sube). A1 cubre 98.7 % (lo que falta son nombres y letras sueltas). Al hacer A2, B1… agregar
+  `tools/dic/a2-textos.txt`, etc., con lo que salga en `faltan.json`.

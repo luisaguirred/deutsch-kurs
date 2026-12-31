@@ -71,11 +71,19 @@ const filtro = process.argv.slice(2);
     if (!malas || malas !== exps) { fallos++; console.log('FALLA explicaciones', pr.key, malas, 'errores', exps, 'explicaciones'); }
     else console.log(`Explicaciones ${pr.key}: ${exps} de ${malas} errores.`);
     for (const r of ['#/plan', '#/horas', '#/nivel/A1', '#/']) { await p.goto(BASE + r); await p.waitForTimeout(300); }
+    // Diccionario: una forma conjugada se encuentra, y tocar una palabra del diálogo abre su significado
+    await p.goto(BASE + '#/diccionario/gegangen'); await p.waitForSelector('.dic-forma .dic-e', { timeout: 10000 });
+    if (!/gehen/.test(await p.textContent('.dic-forma'))) { fallos++; console.log('FALLA', 'Diccionario: «gegangen» no lleva a «gehen»'); }
+    await p.goto(BASE + '#/leccion/A1/5'); await p.waitForSelector('.pasos'); await p.click('[data-paso="2"]'); await p.waitForSelector('.dialogo .linea');
+    const pt = await p.evaluate(() => { const el = document.querySelector('.dialogo .linea'); const tn = [...el.childNodes].find(n => n.nodeType === 3 && /\p{L}{4,}/u.test(n.textContent)); const m = /\p{L}{4,}/u.exec(tn.textContent); const r = document.createRange(); r.setStart(tn, m.index); r.setEnd(tn, m.index + m[0].length); const q = r.getBoundingClientRect(); return { x: q.left + q.width / 2, y: q.top + q.height / 2 }; });
+    await p.mouse.click(pt.x, pt.y);
+    if (!(await p.waitForSelector('#globo.dic:not([hidden]) .dic-e', { timeout: 5000 }).catch(() => null))) { fallos++; console.log('FALLA', 'Diccionario: tocar una palabra no mostró su significado'); }
+    else console.log('Diccionario: búsqueda y toque en el texto, bien.');
     if (errores.length) { fallos++; console.log('FALLA vistas nuevas', errores.splice(0).join(' | ')); }
   }
   if (process.env.CAPTURAS) {
     const dir = process.env.CAPTURAS;
-    const tomas = [['inicio', ''], ['nivel', '#/nivel/A1'], ['leccion', '#/leccion/A2/3'], ['practica', '#/practica/A1/5/2'], ['plan', '#/plan'], ['horas', '#/horas'], ['gramatica', '#/gramatica/B1/2'], ['tarjetas', '#/tarjetas'], ['ajustes', '#/ajustes']];
+    const tomas = [['inicio', ''], ['nivel', '#/nivel/A1'], ['leccion', '#/leccion/A2/3'], ['practica', '#/practica/A1/5/2'], ['plan', '#/plan'], ['horas', '#/horas'], ['gramatica', '#/gramatica/B1/2'], ['tarjetas', '#/tarjetas'], ['diccionario', '#/diccionario/Haus'], ['ajustes', '#/ajustes']];
     for (const [vp, w, h] of [['pc', 1100, 900], ['cel', 390, 844]]) {
       await p.setViewportSize({ width: w, height: h });
       for (const [nom, ruta] of tomas) { await p.goto(BASE + ruta); await p.waitForTimeout(500); await p.screenshot({ path: `${dir}/${vp}-${nom}.png`, fullPage: false }); }

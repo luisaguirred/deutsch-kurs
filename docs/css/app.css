@@ -281,3 +281,31 @@ video.video { width: 100%; max-height: 70vh; border-radius: 10px; background: #0
 .plan-items li.hecho a { color: var(--suave); }
 table.horas th { text-align: left; font-size: .85rem; color: var(--suave); font-weight: 600; }
 @media (max-width: 560px) { .lecciones .extras { padding-left: 4px; } }
+
+/* Diccionario */
+.solo-cel { display: none; }
+.dic-top { text-decoration: none; color: var(--acento); font-weight: 600; font-size: .9rem; padding: 5px 10px; border: 1px solid var(--borde); border-radius: 999px; white-space: nowrap; }
+@media (max-width: 720px) {
+  .solo-pc { display: none !important; }
+  .solo-cel { display: inline-block; }
+  .dic-top { margin-left: auto; }
+  .dic-top ~ .sync { margin-left: 0; }
+}
+.dic-q { width: 100%; font: inherit; font-size: 1.05rem; padding: 10px 12px; border: 1px solid var(--borde); border-radius: 10px; background: var(--fondo, var(--tarjeta)); color: var(--texto); }
+.dic-niv { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }
+.dic-niv .chip { border: 1px solid var(--borde); background: transparent; color: var(--suave); cursor: pointer; font-size: .8rem; padding: 3px 10px; vertical-align: 0; }
+.dic-niv .chip.activo { background: var(--acento-suave); color: var(--acento); border-color: var(--acento); }
+.dic-res { margin-top: 6px; }
+.dic-e { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--borde); }
+.dic-e:last-child { border-bottom: 0; }
+.dic-e .nv { font-size: .7rem; font-weight: 600; color: var(--suave); border: 1px solid var(--borde); border-radius: 99px; padding: 0 6px; vertical-align: 1px; }
+.dic-forma { background: var(--acento-suave); border-radius: 10px; padding: 2px 12px; margin-bottom: 8px; }
+.dic-nada { color: var(--suave); margin: 8px 0; }
+.globo.dic { pointer-events: auto; max-width: min(340px, calc(100vw - 16px)); background: var(--tarjeta); color: var(--texto); border: 1px solid var(--borde); padding: 6px 12px 8px; }
+.globo.dic .dic-e { padding: 6px 0; }
+.globo.dic .dic-e.chico { padding: 3px 0; }
+.globo.dic .peq { margin: 4px 0 0; }
+.globo.dic .dic-ir { display: block; margin-top: 4px; font-size: .85rem; color: var(--acento); }
+.globo.dic .decir { flex: none; }
+::highlight(palabra) { background-color: var(--acento-suave); color: var(--acento); }
+.dialogo .linea, .lectura { cursor: text; }

@@ -817,20 +817,178 @@
     if (x && !videoVisto({ ...x, level: lv })) { marcarVideo({ ...x, level: lv }); aviso('Video visto: cuenta en tus horas de estudio.'); }
   }, true);
 
-  // Palabras con significado (glosas)
+  // ───────────────────────── diccionario
+  // data/dic.json = { e: [[alemán, español, nivel]], f: { forma: [índices] } } (lo arma tools/diccionario.mjs).
+  // buscarPalabra repite la lógica de buscar() de tools/diccionario.mjs: si cambias una, cambia la otra.
+  let dic = null, dicCarga = null;
+  const cargarDic = () => dicCarga || (dicCarga = json('data/dic.json').then(d => (dic = d)).catch(e => { dicCarga = null; throw e; }));
+  const U20 = ['null', 'eins', 'zwei', 'drei', 'vier', 'fünf', 'sechs', 'sieben', 'acht', 'neun', 'zehn', 'elf', 'zwölf', 'dreizehn', 'vierzehn', 'fünfzehn', 'sechzehn', 'siebzehn', 'achtzehn', 'neunzehn'];
+  const DEC = ['', '', 'zwanzig', 'dreißig', 'vierzig', 'fünfzig', 'sechzig', 'siebzig', 'achtzig', 'neunzig'];
+  const n2w = (n, ein) => n < 20 ? (n === 1 && ein ? 'ein' : U20[n]) : n < 100 ? (n % 10 ? (n % 10 === 1 ? 'ein' : U20[n % 10]) + 'und' : '') + DEC[Math.floor(n / 10)]
+    : n < 1000 ? (Math.floor(n / 100) === 1 ? 'ein' : U20[Math.floor(n / 100)]) + 'hundert' + (n % 100 ? n2w(n % 100) : '') : n2w(Math.floor(n / 1000), true) + 'tausend' + (n % 1000 ? n2w(n % 1000) : '');
+  let NUMS = null;
+  function numero(w) {
+    const x = w.toLowerCase();
+    if (!/^(null|ein|zwei|drei|vier|fünf|sechs|sieb|acht|neun|zehn|elf|zwölf|zwanzig|dreißig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig|hundert|tausend)/.test(x)) return null;
+    if (!NUMS) { NUMS = new Map([['', 0], ['hundert', 100]]); for (let n = 0; n < 1000; n++) { NUMS.set(n2w(n), n); if (n >= 100 && n < 200) NUMS.set('hundert' + (n % 100 ? n2w(n % 100) : ''), n); } }
+    const m = /^(.*?)tausend(.*)$/.exec(x);
+    if (m) { const a = m[1] === '' || m[1] === 'ein' ? 1 : NUMS.get(m[1]), b = NUMS.get(m[2]); return a != null && b != null ? a * 1000 + b : null; }
+    return NUMS.has(x) && x !== '' ? NUMS.get(x) : null;
+  }
+  function directo(w) {
+    const r = [];
+    for (const c of [w, w.toLowerCase(), w[0].toUpperCase() + w.slice(1).toLowerCase()]) for (const i of dic.f[c] || []) if (!r.includes(i)) r.push(i);
+    return r;
+  }
+  const may = x => x[0].toUpperCase() + x.slice(1);
+  function compuesto(w, prof = 0) {
+    for (let k = 3; k <= w.length - 3; k++) {
+      const cola = w.slice(k), cabeza = w.slice(0, k);
+      let t = directo(may(cola)).length ? [[cola, directo(may(cola))]] : null;
+      if (!t && prof < 2) t = compuesto(may(cola), prof + 1);
+      if (!t) continue;
+      for (const h of [cabeza, cabeza.replace(/s$/, ''), cabeza.replace(/en$/, ''), cabeza.replace(/n$/, ''), cabeza.replace(/es$/, ''), cabeza.replace(/er$/, ''), cabeza + 'e']) {
+        if (h.length < 3) continue;
+        const i = directo(h); if (i.length) return [[cabeza, i], ...t];
+      }
+    }
+    if (prof === 0) for (const t of ['straße', 'platz', 'allee', 'weg', 'markt', 'park']) if (w.toLowerCase().endsWith(t) && w.length > t.length + 2) {
+      const c = w.slice(-t.length), i = directo(may(c)); if (i.length) return [[w.slice(0, -t.length), []], [c, i]];
+    }
+    return null;
+  }
+  function buscarPalabra(w) {
+    if (!w || !dic) return null;
+    if (w.includes('-')) { const r = directo(w); if (r.length) return { i: r }; const ps = w.split('-').filter(x => x.length > 1); return ps.length ? buscarPalabra(ps[ps.length - 1]) : null; }
+    const r = directo(w); if (r.length) return { i: r };
+    const n = numero(w); if (n != null) return { n };
+    if (w.length >= 7) { const c = compuesto(w); if (c) return { c }; }
+    const fr = dic.p[w.toLowerCase()]; if (fr) return { i: fr };
+    return null;
+  }
+  const entradaHtml = (i, chico) => { const [de, es, l] = dic.e[i]; return `<div class="dic-e${chico ? ' chico' : ''}"><div><b>${esc(de)}</b>${l ? ` <span class="nv">${l}</span>` : ''}<br><span>${esc(es)}</span></div>${botonVoz(de.replace(/,\s*-.*$/, '').replace(/\s*[—\/].*$/, ''))}</div>`; };
+  function resultadoHtml(w, r, max = 3) {
+    if (!r) return `<p class="dic-nada">No está en el diccionario del curso.</p>`;
+    if (r.n != null) return `<div class="dic-e"><div><b>${esc(w)}</b><br><span>${r.n.toLocaleString('es-MX')} (número)</span></div>${botonVoz(w)}</div>`;
+    if (r.c) return `<p class="peq suave">Palabra compuesta: ${r.c.map(x => esc(x[0])).join(' + ')}</p>` + r.c.map(([p, is]) => is.length ? entradaHtml(is[0], true) : `<div class="dic-e chico"><div><b>${esc(p)}</b><br><span class="suave">(nombre propio)</span></div></div>`).join('');
+    const fr = (dic.p[w.toLowerCase()] || []).filter(i => !r.i.includes(i)).slice(0, 2);
+    return r.i.slice(0, max).map(i => entradaHtml(i)).join('') + (fr.length ? `<p class="peq suave dic-fr">En frases:</p>${fr.map(i => entradaHtml(i, true)).join('')}` : '');
+  }
+
+  // Globo: glosas del texto ({palabra|significado}) y palabras del diccionario
   const globo = document.getElementById('globo');
-  function mostrarGlosa(el) {
-    globo.textContent = el.dataset.m; globo.hidden = false;
-    const r = el.getBoundingClientRect(), g = globo.getBoundingClientRect();
-    let x = r.left + r.width / 2 - g.width / 2; x = Math.max(8, Math.min(window.innerWidth - g.width - 8, x));
-    let y = r.top - g.height - 8; if (y < 60) y = r.bottom + 8;
+  let globoFijo = false;
+  function ponerGlobo(rect) {
+    const g = globo.getBoundingClientRect();
+    let x = rect.left + rect.width / 2 - g.width / 2; x = Math.max(8, Math.min(window.innerWidth - g.width - 8, x));
+    let y = rect.top - g.height - 8; if (y < 60) y = rect.bottom + 8;
     globo.style.left = x + 'px'; globo.style.top = y + 'px';
   }
-  document.addEventListener('click', e => { const g = e.target.closest('.gl'); if (g) mostrarGlosa(g); else globo.hidden = true; });
+  function cerrarGlobo() { globo.hidden = true; globoFijo = false; globo.classList.remove('dic'); if (window.CSS && CSS.highlights) CSS.highlights.delete('palabra'); }
+  function mostrarGlosa(el) {
+    globo.classList.remove('dic'); globoFijo = false;
+    globo.textContent = el.dataset.m; globo.hidden = false;
+    ponerGlobo(el.getBoundingClientRect());
+  }
+  // Dónde se puede tocar una palabra para ver su significado (textos en alemán; no en las opciones de respuesta)
+  const ZONA_DIC = '.dialogo .linea, .lectura, .gram, .consejos, details.modelo, .preg .enun .t';
+  const MIXTA = '.gram, .consejos, .preg .enun .t'; // alemán y español juntos: solo se abre si la palabra está en el diccionario
+  const NO_DIC = '.quien, .trad, .gl, button, a, input, textarea, select, label, summary';
+  function palabraEn(x, y) {
+    let nodo, off;
+    if (document.caretPositionFromPoint) { const c = document.caretPositionFromPoint(x, y); if (!c) return null; nodo = c.offsetNode; off = c.offset; }
+    else if (document.caretRangeFromPoint) { const c = document.caretRangeFromPoint(x, y); if (!c) return null; nodo = c.startContainer; off = c.startOffset; }
+    else return null;
+    if (!nodo || nodo.nodeType !== 3) return null;
+    const t = nodo.textContent, L = /[\p{L}-]/u;
+    let a = off, b = off;
+    while (a > 0 && L.test(t[a - 1])) a--;
+    while (b < t.length && L.test(t[b])) b++;
+    const w = t.slice(a, b).replace(/^-+|-+$/g, '');
+    if (!/\p{L}/u.test(w)) return null;
+    const r = document.createRange(); r.setStart(nodo, a + t.slice(a, b).indexOf(w)); r.setEnd(nodo, a + t.slice(a, b).indexOf(w) + w.length);
+    const rect = r.getBoundingClientRect();
+    if (x < rect.left - 2 || x > rect.right + 2 || y < rect.top - 2 || y > rect.bottom + 2) return null; // tocó un espacio, no una palabra
+    const ctx = (nodo.parentElement && nodo.parentElement.closest(ZONA_DIC) || nodo.parentElement || nodo).textContent;
+    return { w, r, rect, ctx };
+  }
+  // Frases del curso que contienen la palabra y aparecen en el texto que se tocó («Guten Tag», «es gibt», «zu Hause»)
+  const normF = t => ' ' + t.toLowerCase().replace(/<[^>]+>/g, ' ').replace(/[^\p{L}\s'-]/gu, ' ').replace(/\s+/g, ' ').trim() + ' ';
+  const enContexto = (w, ctx) => { const c = normF(ctx); return (dic.p[w.toLowerCase()] || []).filter(i => { const d = normF(dic.e[i][0].split(/\s+[—\/]\s+/)[0]); return d.trim().includes(' ') && c.includes(d); }); };
+  async function mostrarPalabra(p) {
+    try { await cargarDic(); } catch (e) { aviso('No se pudo cargar el diccionario.'); return; }
+    let r = buscarPalabra(p.w);
+    if (!r && p.mixta) { cerrarGlobo(); return; }
+    const fr = p.ctx ? enContexto(p.w, p.ctx) : [];
+    if (fr.length) r = r && r.i ? { i: [...fr, ...r.i.filter(i => !fr.includes(i))] } : { i: fr };
+    globo.classList.add('dic'); globoFijo = true;
+    globo.innerHTML = resultadoHtml(p.w, r) + `<a class="dic-ir" href="#/diccionario/${encodeURIComponent(p.w)}">Abrir en el diccionario</a>`;
+    globo.hidden = false;
+    if (window.CSS && CSS.highlights && window.Highlight) CSS.highlights.set('palabra', new Highlight(p.r));
+    ponerGlobo(p.rect);
+  }
+  document.addEventListener('click', e => {
+    if (e.target.closest('#globo')) { if (e.target.closest('.dic-ir')) cerrarGlobo(); return; }
+    const g = e.target.closest('.gl'); if (g) { mostrarGlosa(g); return; }
+    if (window.getSelection && String(getSelection()).trim()) return; // está seleccionando texto
+    if (e.target.closest(ZONA_DIC) && !e.target.closest(NO_DIC)) { const p = palabraEn(e.clientX, e.clientY); if (p) { p.mixta = !!e.target.closest(MIXTA); mostrarPalabra(p); return; } }
+    cerrarGlobo();
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !globo.hidden) cerrarGlobo(); });
   document.addEventListener('focusin', e => { const g = e.target.closest && e.target.closest('.gl'); if (g) mostrarGlosa(g); });
-  document.addEventListener('mouseover', e => { const g = e.target.closest && e.target.closest('.gl'); if (g && matchMedia('(hover: hover)').matches) mostrarGlosa(g); });
-  document.addEventListener('mouseout', e => { if (e.target.closest && e.target.closest('.gl') && matchMedia('(hover: hover)').matches) globo.hidden = true; });
-  window.addEventListener('scroll', () => { globo.hidden = true; }, { passive: true });
+  document.addEventListener('mouseover', e => { const g = e.target.closest && e.target.closest('.gl'); if (g && !globoFijo && matchMedia('(hover: hover)').matches) mostrarGlosa(g); });
+  document.addEventListener('mouseout', e => { if (e.target.closest && e.target.closest('.gl') && !globoFijo && matchMedia('(hover: hover)').matches) globo.hidden = true; });
+  window.addEventListener('scroll', cerrarGlobo, { passive: true });
+
+  // Vista del diccionario: buscar en alemán (también formas conjugadas) o en español
+  const sinAcento = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss');
+  async function vistaDiccionario(q0 = '') {
+    app.innerHTML = '<p class="cargando">Cargando el diccionario…</p>';
+    try { await cargarDic(); } catch (e) { app.innerHTML = '<div class="tarjeta"><p>No se pudo cargar el diccionario. Revisa tu conexión.</p></div>'; return; }
+    if (!location.hash.startsWith('#/diccionario')) return;
+    const niv = localStorage.getItem('dk-dic-nivel') || '';
+    app.innerHTML = `<div class="miga"><a href="#/">Inicio</a> › Diccionario</div>
+      <h1>Diccionario</h1>
+      <p class="suave">${dic.e.length.toLocaleString('es-MX')} palabras y frases del curso. Escribe en alemán (también sirven formas como <i>wohnst</i> o <i>Bücher</i>) o en español.
+      En las lecciones, <b>toca cualquier palabra en alemán</b> para ver su significado.</p>
+      <div class="tarjeta">
+        <input type="search" id="dic-q" class="dic-q" placeholder="Buscar: Haus, gegangen, comer…" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(q0)}">
+        <div class="chips dic-niv">${['', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2'].map(l => `<button type="button" class="chip${l === niv ? ' activo' : ''}" data-dicniv="${l}">${l || 'Todos'}</button>`).join('')}</div>
+        <div id="dic-res" class="dic-res"></div>
+      </div>`;
+    const inp = document.getElementById('dic-q'), res = document.getElementById('dic-res');
+    const pintar = () => {
+      const q = inp.value.trim(), nv = localStorage.getItem('dk-dic-nivel') || '';
+      if (q.length < 2) { res.innerHTML = '<p class="suave peq">Escribe al menos dos letras.</p>'; return; }
+      const forma = /^[\p{L}-]+$/u.test(q) ? buscarPalabra(q) : null;
+      let h = '';
+      if (forma && forma.n != null) h += resultadoHtml(q, forma);
+      else if (forma && forma.c) h += `<div class="dic-forma">${resultadoHtml(q, forma)}</div>`;
+      const vistos = new Set(forma && forma.i ? forma.i : []);
+      if (forma && forma.i) { h += `<div class="dic-forma">${forma.i.map(i => entradaHtml(i)).join('')}</div>`; (dic.p[q.toLowerCase()] || []).forEach(i => vistos.add(i)); }
+      const s = sinAcento(q), lista = [], rx = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const palabra = new RegExp('(^|[^a-z])' + rx + '($|[^a-z])'), inicio = new RegExp('(^|[^a-z])' + rx);
+      dic.e.forEach(([de, es, l], i) => {
+        if (vistos.has(i) || (nv && l !== nv)) return;
+        const d = sinAcento(de), e = sinAcento(es);
+        const p = d.replace(/^(der|die|das|sich) /, '').startsWith(s) ? 0 : palabra.test(e) ? 1 : d.includes(s) ? 2 : inicio.test(e) ? 3 : e.includes(s) ? 4 : -1;
+        if (p >= 0) lista.push([p, d.length, i]);
+      });
+      lista.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      h += lista.slice(0, 60).map(x => entradaHtml(x[2])).join('');
+      if (lista.length > 60) h += `<p class="suave peq">${lista.length - 60} resultados más: escribe algo más preciso.</p>`;
+      res.innerHTML = h || `<p class="dic-nada">No encontré «${esc(q)}».</p>`;
+    };
+    let tm = null;
+    inp.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(() => { pintar(); history.replaceState(null, '', '#/diccionario' + (inp.value.trim() ? '/' + encodeURIComponent(inp.value.trim()) : '')); }, 150); });
+    app.querySelector('.dic-niv').addEventListener('click', e => {
+      const b = e.target.closest('[data-dicniv]'); if (!b) return;
+      localStorage.setItem('dk-dic-nivel', b.dataset.dicniv);
+      app.querySelectorAll('[data-dicniv]').forEach(x => x.classList.toggle('activo', x === b)); pintar();
+    });
+    pintar();
+    if (!q0 && matchMedia('(hover: hover)').matches) inp.focus();
+  }
 
   // Sincronización en la barra
   const botonSync = document.getElementById('estado-sync');
@@ -849,11 +1007,11 @@
 
   // ───────────────────────── rutas
   async function router() {
-    globo.hidden = true;
+    cerrarGlobo();
     const h = location.hash.replace(/^#\/?/, '');
     const p = h.split('/').filter(Boolean).map(decodeURIComponent);
     document.querySelectorAll('.menu a').forEach(a => a.classList.toggle('activo',
-      a.dataset.ruta === (p[0] === 'gramatica' ? 'gramatica' : p[0] === 'tarjetas' ? 'tarjetas' : p[0] === 'ajustes' ? 'ajustes' : p[0] === 'plan' ? 'plan' : !p[0] || ['nivel', 'leccion', 'practica', 'video', 'horas'].includes(p[0]) ? 'inicio' : '')));
+      a.dataset.ruta === (p[0] === 'gramatica' ? 'gramatica' : p[0] === 'tarjetas' ? 'tarjetas' : p[0] === 'ajustes' ? 'ajustes' : p[0] === 'plan' ? 'plan' : p[0] === 'diccionario' ? 'diccionario' : !p[0] || ['nivel', 'leccion', 'practica', 'video', 'horas'].includes(p[0]) ? 'inicio' : '')));
     if (p[0] !== 'leccion' && p[0] !== 'practica') lec = null;
     if (p[0] !== 'tarjetas') sesion = null;
     if (!p[0]) vistaInicio();
@@ -864,6 +1022,7 @@
     else if (p[0] === 'horas') vistaHoras();
     else if (p[0] === 'plan') vistaPlan();
     else if (p[0] === 'gramatica') p[2] ? await vistaGramatica(p[1], p[2]) : vistaGramaticaIndice(p[1]);
+    else if (p[0] === 'diccionario') await vistaDiccionario(p[1] || '');
     else if (p[0] === 'tarjetas') await vistaTarjetas();
     else if (p[0] === 'ajustes') await vistaAjustes();
     else vista404();
